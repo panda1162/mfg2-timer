@@ -1,0 +1,2016 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>스마트 생산 일정 모니터링 대시보드 (과거 일정 조회 및 페이지 범위 일괄 제어 적용)</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- PapaParse CDN for robust CSV Parsing -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+  <!-- SheetJS(xlsx) CDN for Excel Parsing (.xlsx, .xls) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <!-- Font Setup (Pretendard-like Inter) -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    .custom-scrollbar::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 4px;
+    }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    /* 공정 체크는 읽기 전용에서도 완료/미완료 대비를 유지한다. */
+    #productionScheduleTable input[type="checkbox"] {
+      -webkit-appearance: none !important;
+      appearance: none !important;
+      display: inline-block;
+      box-sizing: border-box;
+      width: 22px !important;
+      height: 22px !important;
+      min-width: 22px;
+      min-height: 22px;
+      margin: 0;
+      vertical-align: middle;
+      border: 2px solid #64748b !important;
+      border-radius: 5px !important;
+      background: #fff !important;
+      opacity: 1 !important;
+      filter: none !important;
+      box-shadow: none !important;
+    }
+    #productionScheduleTable input[type="checkbox"]:checked {
+      border-color: #166534 !important;
+      background: #15803d url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12l4 4L19 6' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/18px 18px no-repeat !important;
+    }
+    #productionScheduleTable input[type="checkbox"]:disabled {
+      opacity: 1 !important;
+      cursor: default !important;
+    }
+    #productionScheduleTable input[type="checkbox"]:focus-visible {
+      outline: 3px solid #2563eb !important;
+      outline-offset: 2px;
+    }
+    .current-job { margin: 5px auto 0; padding: 4px 6px; border-radius: 6px; border: 1px solid #93c5fd; background: #eff6ff; color: #1e40af; font-size: 11px; font-weight: 700; line-height: 1.4; min-width: 62px; max-width: 190px; overflow-wrap: anywhere; }
+    .current-job.paused { background: #fffbeb; border-color: #fbbf24; color: #92400e; }
+    .current-job .job-state { display: block; font-size: 10px; font-weight: 600; }
+    .current-job .job-names { display: block; }
+    .current-job-summary { text-align: left; max-width: 220px; margin-left: 0; }
+    @media (forced-colors: active) {
+      #productionScheduleTable input[type="checkbox"] { appearance: auto !important; -webkit-appearance: checkbox !important; forced-color-adjust: auto; }
+    }
+    #productionScheduleTable th:has(input[type="checkbox"]), #productionScheduleTable td:has(input[type="checkbox"]) { min-width: 48px; }
+    #productionScheduleTable th { white-space: nowrap; }
+    #productionScheduleTable td:nth-child(4) { white-space: nowrap; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- 상단 내비게이션 바 -->
+  <header class="bg-slate-900 text-white shadow-md sticky top-0 z-50 px-6 py-4 flex flex-col lg:flex-row justify-between items-center gap-4">
+    <div class="flex items-center gap-3">
+      <div class="bg-blue-600 text-white p-2.5 rounded-lg shadow-inner flex items-center justify-center">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
+        </svg>
+      </div>
+      <div>
+        <h1 class="text-xl font-bold tracking-tight flex items-center gap-2">
+          PRO-TRACKER <span class="text-xs bg-blue-500/20 text-blue-400 border border-blue-500/30 px-2 py-0.5 rounded-full font-medium">스마트 생산 관리</span>
+        </h1>
+        <div class="flex items-center gap-2 mt-0.5">
+          <p class="text-xs text-slate-400">페이지별 일괄 통제 및 실시간 납기 지연 추적 패널</p>
+          <span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            <span class="w-1.5 h-1.5 mr-1 rounded-full bg-emerald-400 animate-pulse"></span>
+            기준일자: <span id="todayLabel"></span>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 파일 상태 및 업로드 수단 -->
+    <div class="flex flex-wrap items-center gap-3">
+      <div id="fileStatusBadge" class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs px-3 py-1.5 rounded-lg font-medium flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        V5 연결 대기 중
+      </div>
+      
+      <!-- 파일 선택 인풋 (Excel 및 CSV 동시 수용) -->
+      <label class="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer transition-colors duration-200 flex items-center gap-2 shadow-sm shadow-blue-500/20">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
+        엑셀 / CSV 업로드 (병합)
+        <input type="file" id="csvFileInput" accept=".csv, .xlsx, .xls" class="hidden" onchange="handleFileSelect(event)">
+      </label>
+
+      <!-- CSV 데이터 다운로드 -->
+      <button onclick="exportUpdatedToCSV()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold px-4 py-2 rounded-lg border border-slate-700 transition-colors duration-200 flex items-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+        업데이트 내용 다운로드 (CSV)
+      </button>
+
+      <!-- 데이터 초기화 버튼 -->
+      <button onclick="triggerResetConfirm()" class="bg-red-950/40 hover:bg-red-900/60 text-red-400 text-xs font-semibold px-3 py-2 rounded-lg border border-red-900/30 transition-colors flex items-center gap-1.5" title="저장된 모든 데이터를 초기화하고 빈 목록으로 초기화합니다.">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+        저장 리셋
+      </button>
+    </div>
+  </header>
+
+  <!-- 드래그 앤 드롭 영역 안내판 (파일 드래그 시 자동으로 보임) -->
+  <div id="dropZone" class="hidden bg-blue-50 border-2 border-dashed border-blue-400 mx-6 mt-4 p-6 rounded-xl flex flex-col items-center justify-center text-blue-600 transition-all duration-150">
+    <svg class="w-10 h-10 mb-2 animate-bounce" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
+    <p class="font-semibold text-sm">여기에 '생산계획_26.06.29.xlsx' 또는 '.csv' 파일을 놓아 즉시 병합하세요!</p>
+    <p class="text-xs text-blue-500 mt-1">기존 데이터를 유지한 상태로 동일 CSK S/N의 정보만 정밀하게 덮어쓰고 새로운 장비는 목록 아래에 추가합니다.</p>
+  </div>
+
+  <!-- 메인 레이아웃 컨테이너 -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto p-6 flex flex-col gap-6">
+
+    <section class="bg-white p-4 rounded-xl border border-slate-200 flex flex-wrap items-center gap-3 text-xs">
+      <strong class="text-slate-900">데이터 원본</strong>
+      <select id="dataMode" onchange="switchMode(this.value)" class="border rounded-lg px-3 py-2"><option value="live">V5 실시간 + 수동 보정 (읽기 전용)</option><option value="manual">수동 관리 (이 PC만)</option></select>
+      <span id="liveStatus" role="status" class="font-semibold text-amber-700">V5 연결 대기 중</span>
+      <label id="historyControl" class="flex items-center gap-2"><input id="includeHistory" type="checkbox" onchange="refreshLiveView()"> 계획 외 작업이력 포함</label>
+      <button id="reconnectV5" onclick="location.reload()" class="border rounded-lg px-3 py-2">다시 연결</button>
+      <span class="text-slate-500">자동 화면: V5 실적 + 이 PC 수동 보정 · 수동 변경은 자동 화면에도 적용되며 V5 원본 기록은 변경하지 않습니다.</span>
+      <span id="liveStats" class="text-slate-500 w-full"></span>
+      <span class="w-full text-emerald-800 bg-emerald-50 rounded-lg px-3 py-2">과거 일정 정리: 2026-12-08 이전 납품일은 전 공정 100% 완료로 표시합니다. (실제 V5 완료 이력과 별개 · 12월 8일부터 V5 실적 및 수동 보정 기준)</span>
+    </section>
+    <!-- KPI 요약 카드 영역 -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <!-- 카드 1: 총 계획 수량 -->
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+        <div>
+          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">표시 대상 장비 수량</p>
+          <h3 id="kpiTotalCount" class="text-2xl font-bold text-slate-900 mt-1">0 대</h3>
+          <p class="text-xs text-slate-400 mt-1 flex items-center gap-1">
+            <span class="text-blue-500 font-semibold" id="kpiAcmRatio">0%</span> ACM 사업부 소속
+          </p>
+        </div>
+        <div class="p-3 bg-blue-50 text-blue-600 rounded-lg">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path></svg>
+        </div>
+      </div>
+
+      <!-- 카드 2: 전체 공정 진행률 -->
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+        <div>
+          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">전체 생산 공정 달성도 (6개 세부 공정)</p>
+          <div class="flex items-baseline gap-2 mt-1">
+            <h3 id="kpiProgressPercent" class="text-2xl font-bold text-slate-900">0%</h3>
+            <span class="text-xs text-emerald-600 font-semibold" id="kpiProgressChange">↑ 전체 실적 반영</span>
+          </div>
+          <!-- 간단한 가로 게이지 바 -->
+          <div class="w-36 bg-slate-100 h-1.5 rounded-full mt-2 overflow-hidden">
+            <div id="kpiProgressBar" class="bg-emerald-500 h-full transition-all duration-500" style="width: 0%"></div>
+          </div>
+        </div>
+        <div class="p-3 bg-emerald-50 text-emerald-600 rounded-lg">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+        </div>
+      </div>
+
+      <!-- 카드 3: 지연 및 긴급 관리 -->
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+        <div>
+          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">일정 위험도 (지연 / 긴급)</p>
+          <h3 id="kpiUrgentCount" class="text-2xl font-bold text-red-600 mt-1">지연 0 / 긴급 0</h3>
+          <p class="text-xs text-slate-400 mt-1 flex items-center gap-1">
+            <span class="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block animate-pulse"></span> 납기지연은 주황색 행으로 특화 표시
+          </p>
+        </div>
+        <div class="p-3 bg-red-50 text-red-600 rounded-lg">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+        </div>
+      </div>
+
+      <!-- 카드 4: 고유 도면 수 -->
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+        <div>
+          <p class="text-xs font-semibold text-slate-500 uppercase tracking-wider">관리 대상 고유 도면 수</p>
+          <h3 id="kpiDrawingCount" class="text-2xl font-bold text-slate-900 mt-1">0 종</h3>
+          <p class="text-xs text-slate-400 mt-1">가장 높은 빈도: <span id="kpiMaxDrawing" class="font-medium">로딩 중...</span></p>
+        </div>
+        <div class="p-3 bg-purple-50 text-purple-600 rounded-lg">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002-2h8a2 2 0 002-2v-2"></path></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- 모니터링 분석 차트 섹션 -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- 차트 1: 납품 일정 분포 (월별 분석) -->
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm lg:col-span-2">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h4 class="text-base font-bold text-slate-900">월별 납품 계획 분석 (표시 대상)</h4>
+            <p class="text-xs text-slate-400">납품 타겟 일정의 분기별/월별 집중도를 파악합니다.</p>
+          </div>
+          <span class="text-xs bg-slate-100 text-slate-600 px-2.5 py-1 rounded-md font-medium">단위: 대</span>
+        </div>
+        <div class="h-[260px] w-full">
+          <canvas id="monthlyDeliveryChart"></canvas>
+        </div>
+      </div>
+
+      <!-- 차트 2: 장비별 제작 비중 -->
+      <div class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h4 class="text-base font-bold text-slate-900">장비 기종 모델별 비중</h4>
+            <p class="text-xs text-slate-400">가장 많이 투입된 장비 품종 분석</p>
+          </div>
+        </div>
+        <div class="h-[200px] w-full flex items-center justify-center">
+          <canvas id="equipmentShareChart"></canvas>
+        </div>
+        <!-- 도넛 차트 밑 심플 인덱스 범례 -->
+        <div id="equipmentChartLegend" class="flex flex-wrap gap-2 mt-4 text-xs justify-center"></div>
+      </div>
+    </section>
+
+    <!-- 인터랙티브 다차원 필터링 섹션 (날짜 범위 검색 고도화) -->
+    <section class="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+      <h4 class="text-sm font-bold text-slate-900 mb-4 flex items-center gap-2 border-b pb-2">
+        <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"></path></svg>
+        다차원 검색 및 일정 역추적 필터
+      </h4>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <!-- 텍스트 검색 -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 mb-1">통합 검색 (S/N, 도면, 자재)</label>
+          <input type="text" id="filterSearchInput" oninput="applyFilters()" placeholder="장비, S/N, 작업자, 공정..." class="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        </div>
+        <!-- 사업부 필터 -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 mb-1">사업부 (Division)</label>
+          <select id="filterDivisionSelect" onchange="applyFilters()" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="All">전체 사업부</option>
+          </select>
+        </div>
+        <!-- 장비명 필터 -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 mb-1">장비 모델명</label>
+          <select id="filterEquipmentSelect" onchange="applyFilters()" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="All">전체 장비 모델</option>
+          </select>
+        </div>
+        <!-- 일정 주기 필터 -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 mb-1">일정 범위 (과거 추적)</label>
+          <select id="filterDatePeriod" onchange="toggleDatePeriodLayout()" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <option value="All">전체 일시 (과거~미래)</option>
+            <option value="Past">지난 일정 (납기 완료/지연)</option>
+            <option value="Today">오늘 일정</option>
+            <option value="Future">향후 계획 일정</option>
+            <option value="Month">월별 조회 (납품일 기준)</option>
+            <option value="Custom">사용자 지정 기간</option>
+          </select>
+        </div>
+        <!-- 공정 완료 비율 상태 및 리셋 버튼 배치 -->
+        <div class="flex flex-col sm:flex-row gap-2 items-end">
+          <div class="flex-1 w-full">
+            <label class="block text-xs font-semibold text-slate-500 mb-1">생산 진행 상태 (6공정 기준)</label>
+            <select id="filterStatusSelect" onchange="applyFilters()" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="All">전체 현황</option>
+              <option value="Unstarted">미시작 (완료·진행 기록 없음)</option>
+              <option value="Incomplete">진행 중 (부분 완료 / 작업 중)</option>
+              <option value="ActiveNow">현재 작업 중 / 일시정지 / 보류</option>
+              <option value="Completed">최종 완료 (100%)</option>
+              <option value="Overdue">납기 지연 (마감 초과)</option>
+            </select>
+          </div>
+          <button onclick="resetFilters()" class="w-full sm:w-auto bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-semibold py-3 px-4 rounded-lg border border-slate-200 transition-colors whitespace-nowrap">
+            필터 초기화
+          </button>
+        </div>
+      </div>
+
+      <div id="monthRangeContainer" class="hidden flex flex-wrap items-end gap-3 mt-4 pt-4 border-t border-slate-100">
+        <div>
+          <label for="filterMonth" class="block text-xs font-semibold text-slate-500 mb-1">조회 연도 / 월 (납품일 기준)</label>
+          <input type="month" id="filterMonth" onchange="applyFilters()" class="text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5">
+        </div>
+        <button type="button" onclick="shiftFilterMonth(-1)" class="border rounded-lg px-3 py-2 text-xs font-semibold">◀ 이전 달</button>
+        <button type="button" onclick="shiftFilterMonth(0)" class="border rounded-lg px-3 py-2 text-xs font-semibold">이번 달</button>
+        <button type="button" onclick="shiftFilterMonth(1)" class="border rounded-lg px-3 py-2 text-xs font-semibold">다음 달 ▶</button>
+        <div id="monthSummary" class="text-xs font-semibold text-indigo-700 w-full" aria-live="polite"></div>
+        <p class="text-xs text-slate-400 w-full">월별 요약과 상세 목록에 적용됩니다. 상단 KPI와 월별 추이 차트, CSV 다운로드는 기존 전체 데이터 기준입니다.</p>
+      </div>
+      <!-- 사용자 지정 달력 인풋 (필터 선택 시 자동 슬라이드 오픈) -->
+      <div id="customDateRangeContainer" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4 pt-4 border-t border-slate-100 transition-all duration-300">
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 mb-1">검색 시작 날짜</label>
+          <input type="date" id="filterStartDate" onchange="applyFilters()" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-500 mb-1">검색 종료 날짜</label>
+          <input type="date" id="filterEndDate" onchange="applyFilters()" class="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        </div>
+      </div>
+    </section>
+
+    <!-- 테이블 및 목록 메인 컨트롤 카드 -->
+    <section class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+      <!-- 테이블 헤더 컨트롤부 -->
+      <div class="p-5 border-b border-slate-100 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-50/50">
+        <div>
+          <h4 class="text-base font-bold text-slate-900 flex items-center gap-2">
+            상세 생산 장비 일정표 
+            <span class="text-xs bg-blue-100 text-blue-800 px-2 py-0.5 rounded font-normal border border-blue-200">
+              실시간 자동 체크 / 수동 모드 일괄 제어
+            </span>
+          </h4>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 mt-2">
+            <span class="inline-flex items-center gap-1.5"><span aria-hidden="true" style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;background:#15803d;border:2px solid #166534;color:white;border-radius:4px;font-weight:900;">✓</span> 완료</span>
+            <span class="inline-flex items-center gap-1.5"><span aria-hidden="true" style="display:inline-block;width:18px;height:18px;background:white;border:2px solid #64748b;border-radius:4px;"></span> 미완료</span>
+            <span>실시간 모드: 상태 확인 전용 · 수동 모드: 체크 변경 가능</span>
+          </div>
+          <p class="text-xs text-slate-400 mt-1">
+            수동 모드에서 체크박스 및 우측 버튼 작동 시 <span class="text-blue-600 font-bold bg-blue-50 px-1 py-0.5 rounded">현재 화면에 출력된 장비 리스트만</span> 한 번에 일괄 제어되어 매우 유연하고 쾌적합니다.
+          </p>
+        </div>
+        <div class="flex items-center gap-3">
+          <!-- 일괄 완료 처리 드롭다운 -->
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-slate-500 font-medium whitespace-nowrap">현재 페이지 설정:</span>
+            <button onclick="setAllProcessState('all_complete')" class="bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold px-2.5 py-1.5 rounded-lg transition-colors">공정 전체완료</button>
+            <button onclick="setAllProcessState('all_reset')" class="bg-slate-200 hover:bg-slate-300 text-slate-600 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg transition-colors">공정 초기화</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 데이터 그리드 영역 -->
+      <div class="overflow-x-auto custom-scrollbar">
+        <table id="productionScheduleTable" class="w-full text-left border-collapse">
+          <thead>
+            <!-- 복층식 헤더 라인 1 -->
+            <tr class="bg-slate-100 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+              <th class="py-3 px-4 text-center w-12 border-r border-slate-200/60" rowspan="2">No</th>
+              <th class="py-3 px-3 border-r border-slate-200/60" rowspan="2">사업부</th>
+              <th class="py-3 px-3 border-r border-slate-200/60" rowspan="2">장비 모델명</th>
+              <th class="py-3 px-3 border-r border-slate-200/60" rowspan="2">CSK S/N</th>
+
+              <th class="py-3 px-3 text-center border-r border-slate-200/60" rowspan="2">납품일</th>
+              
+              <!-- 일괄 토글 마스터 및 개별 헤더 제어 (현재 페이지 한정) -->
+              <th class="py-2 px-2 text-center bg-slate-200/60 border-r border-slate-300 w-12" rowspan="2">
+                <div class="flex flex-col items-center gap-1 justify-center">
+                  <span class="text-[10px] text-slate-700 font-bold">일괄</span>
+                  <input type="checkbox" id="headerMasterAll" onchange="toggleAllFilteredRows(this.checked)" class="w-4 h-4 text-slate-700 bg-white border-slate-300 rounded focus:ring-slate-500 cursor-pointer" title="현재 페이지 노출된 장치 일괄 선택/해제">
+                </div>
+              </th>
+              <th class="py-2 px-3 text-center bg-blue-100/40 border-r border-slate-200/60 w-20" rowspan="2">
+                <div class="flex flex-col items-center gap-1 justify-center">
+                  <span class="text-blue-800">취부</span>
+                  <input type="checkbox" id="headerMaster_chwibu" onchange="toggleAllColumnFiltered('chwibu', this.checked)" class="w-3.5 h-3.5 text-blue-600 cursor-pointer rounded bg-white" title="현재 페이지 취부 공정 전체 토글">
+                </div>
+              </th>
+              <th class="py-1 px-3 text-center bg-indigo-100/40 border-r border-slate-200/60" colspan="3">판넬 공정 분할 체크</th>
+              <th class="py-2 px-2 text-center bg-indigo-100/40 border-r border-slate-200/60" rowspan="2"><div class="flex flex-col items-center gap-1"><span>최종결선</span><input type="checkbox" id="headerMaster_finalWiring" onchange="toggleAllColumnFiltered('finalWiring', this.checked)"></div></th>
+              <th class="py-2 px-3 text-center bg-purple-100/40 border-r border-slate-200/60 w-20" rowspan="2">
+                <div class="flex flex-col items-center gap-1 justify-center">
+                  <span class="text-purple-800">BOX</span>
+                  <input type="checkbox" id="headerMaster_box" onchange="toggleAllColumnFiltered('box', this.checked)" class="w-3.5 h-3.5 text-purple-600 cursor-pointer rounded bg-white" title="현재 페이지 BOX 공정 전체 토글">
+                </div>
+              </th>
+              
+              <th class="py-3 px-4 text-center w-28 border-r border-slate-200/60" rowspan="2">진행 게이지</th>
+              <th class="py-3 px-3 text-center w-24" rowspan="2">관리</th>
+            </tr>
+            <!-- 복층식 헤더 라인 2 (판넬 3면 분할 및 각 헤더 마스터) -->
+            <tr class="bg-indigo-50 border-b border-slate-200 text-[10px] font-bold text-indigo-800">
+              <th class="py-1.5 px-2 text-center border-r border-indigo-200/60 w-16">
+                <div class="flex flex-col items-center gap-1 justify-center">
+                  <span>정면</span>
+                  <input type="checkbox" id="headerMaster_panelFront" onchange="toggleAllColumnFiltered('panelFront', this.checked)" class="w-3 h-3 text-indigo-600 cursor-pointer rounded" title="현재 페이지 판넬 정면 전체 토글">
+                </div>
+              </th>
+              <th class="py-1.5 px-2 text-center border-r border-indigo-200/60 w-16">
+                <div class="flex flex-col items-center gap-1 justify-center">
+                  <span>좌면</span>
+                  <input type="checkbox" id="headerMaster_panelLeft" onchange="toggleAllColumnFiltered('panelLeft', this.checked)" class="w-3 h-3 text-indigo-600 cursor-pointer rounded" title="현재 페이지 판넬 좌면 전체 토글">
+                </div>
+              </th>
+              <th class="py-1.5 px-2 text-center border-r border-indigo-200/60 w-16 font-bold">
+                <div class="flex flex-col items-center gap-1 justify-center">
+                  <span>우면</span>
+                  <input type="checkbox" id="headerMaster_panelRight" onchange="toggleAllColumnFiltered('panelRight', this.checked)" class="w-3 h-3 text-indigo-600 cursor-pointer rounded" title="현재 페이지 판넬 우면 전체 토글">
+                </div>
+              </th>
+            </tr>
+          </thead>
+          <tbody id="productionTableBody" class="divide-y divide-slate-100 text-xs">
+            <!-- JavaScript가 이곳에 행을 렌더링함 -->
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 빈 데이터 표시기 -->
+      <div id="emptyState" class="hidden p-12 text-center text-slate-400">
+        <svg class="w-12 h-12 mx-auto mb-3 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"></path></svg>
+        <p class="font-medium text-sm text-slate-600">필터 조건과 일치하는 데이터가 없습니다.</p>
+        <p class="text-xs mt-1 text-slate-400">새로운 엑셀/CSV 파일을 불러오거나 검색 및 일자 조건을 확인해보세요.</p>
+      </div>
+
+      <!-- 페이지네이션 컨트롤 -->
+      <div class="px-5 py-4 border-t border-slate-100 bg-slate-50 flex flex-col sm:flex-row justify-between items-center gap-3 text-xs">
+        <div class="text-slate-500">
+          총 <span id="paginatedTotal" class="font-semibold text-slate-800">0</span>건 중 
+          <span id="paginatedStart" class="font-semibold text-slate-800">0</span> ~ 
+          <span id="paginatedEnd" class="font-semibold text-slate-800">0</span> 표시
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="changePage(-1)" class="px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:pointer-events-none">이전</button>
+          <div id="pageIndicator" class="flex gap-1">
+            <!-- 페이지 번호 들어감 -->
+          </div>
+          <button onclick="changePage(1)" class="px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:pointer-events-none">다음</button>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 상세 정보 조회 우측 슬라이드 오버 드로어 -->
+  <div id="detailDrawer" class="fixed inset-0 overflow-hidden z-50 hidden" aria-labelledby="slide-over-title" role="dialog" aria-modal="true">
+    <div class="absolute inset-0 overflow-hidden">
+      <!-- 뒷배경 흐림 효과 -->
+      <div class="absolute inset-0 bg-slate-900 bg-opacity-40 transition-opacity" onclick="closeDrawer()"></div>
+      <div class="pointer-events-none fixed inset-y-0 right-0 flex max-w-full pl-10">
+        <div class="pointer-events-auto w-screen max-w-md">
+          <div class="flex h-full flex-col overflow-y-scroll bg-white shadow-2xl py-6">
+            <div class="px-6 flex items-center justify-between border-b pb-4">
+              <h2 class="text-base font-bold text-slate-900" id="slide-over-title">장비 상세 설계 검증서</h2>
+              <button onclick="closeDrawer()" class="text-slate-400 hover:text-slate-600 focus:outline-none">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+              </button>
+            </div>
+            <!-- 드로어 바디 내용 -->
+            <div class="relative flex-1 px-6 mt-5 space-y-6 text-xs">
+              
+              <!-- 메인 모델 및 S/N -->
+              <div class="bg-blue-50/50 border border-blue-100 p-4 rounded-xl">
+                <div class="text-[10px] uppercase font-bold text-blue-500 tracking-wider" id="drawerDivision">ACM 사업부</div>
+                <h3 class="text-base font-bold text-slate-900 mt-1" id="drawerEquipment">DTLR-TDS-KLEAA</h3>
+                <p class="text-slate-500 font-medium mt-1">CSK S/N: <span id="drawerSn" class="text-slate-800 font-semibold select-all">KLEAA4944O139-2604141</span></p>
+              </div>
+
+              <!-- 공정 제어 센터 (5대 분리 버튼) -->
+              <div class="space-y-3">
+                <h4 class="text-xs font-bold text-slate-800 border-l-2 border-blue-500 pl-2">6대 생산 핵심 공정 제어 (판넬 3면 분할)</h4>
+                <div class="grid grid-cols-6 gap-1.5">
+                  <button onclick="toggleDrawerProcess('chwibu')" id="drawerBadgeChwibuBtn" class="p-2 border rounded-xl flex flex-col items-center justify-center gap-1 font-semibold transition-all">
+                    <span class="text-[10px] whitespace-nowrap">취부</span>
+                    <span class="text-[8px] px-1 py-0.5 rounded-full" id="drawerBadgeChwibu">대기</span>
+                  </button>
+                  <button onclick="toggleDrawerProcess('panelFront')" id="drawerBadgePanelFrontBtn" class="p-2 border rounded-xl flex flex-col items-center justify-center gap-1 font-semibold transition-all">
+                    <span class="text-[10px] whitespace-nowrap">판넬(정)</span>
+                    <span class="text-[8px] px-1 py-0.5 rounded-full" id="drawerBadgePanelFront">대기</span>
+                  </button>
+                  <button onclick="toggleDrawerProcess('panelLeft')" id="drawerBadgePanelLeftBtn" class="p-2 border rounded-xl flex flex-col items-center justify-center gap-1 font-semibold transition-all">
+                    <span class="text-[10px] whitespace-nowrap">판넬(좌)</span>
+                    <span class="text-[8px] px-1 py-0.5 rounded-full" id="drawerBadgePanelLeft">대기</span>
+                  </button>
+                  <button onclick="toggleDrawerProcess('panelRight')" id="drawerBadgePanelRightBtn" class="p-2 border rounded-xl flex flex-col items-center justify-center gap-1 font-semibold transition-all">
+                    <span class="text-[10px] whitespace-nowrap">판넬(우)</span>
+                    <span class="text-[8px] px-1 py-0.5 rounded-full" id="drawerBadgePanelRight">대기</span>
+                  </button>
+                  <button onclick="toggleDrawerProcess('finalWiring')" id="drawerBadgeFinalWiringBtn" class="p-2 border rounded-xl flex flex-col items-center"><span class="text-[10px] whitespace-nowrap">최종결선</span><span id="drawerBadgeFinalWiring" class="text-[8px]">대기</span></button>
+                  <button onclick="toggleDrawerProcess('box')" id="drawerBadgeBoxBtn" class="p-2 border rounded-xl flex flex-col items-center justify-center gap-1 font-semibold transition-all">
+                    <span class="text-[10px] whitespace-nowrap">BOX</span>
+                    <span class="text-[8px] px-1 py-0.5 rounded-full" id="drawerBadgeBox">대기</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="space-y-2 border-t border-slate-200 pt-3">
+                <h4 class="text-xs font-bold text-slate-800">현재 V5 작업자 / 공정</h4>
+                <div id="drawerCurrentWorkers" class="flex flex-wrap gap-2"></div>
+              </div>
+              <!-- 공정 메타데이터 상세 -->
+              <div class="space-y-4">
+                <h4 class="text-xs font-bold text-slate-800 border-l-2 border-indigo-500 pl-2">상세 ERP 코드 및 마킹 목록</h4>
+                <div class="grid grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-100">
+                  <div>
+                    <span class="text-[10px] text-slate-400 block font-medium">PLND 번호</span>
+                    <span id="drawerPlnd" class="font-semibold text-slate-700">463880503</span>
+                  </div>
+                  <div>
+                    <span class="text-[10px] text-slate-400 block font-medium">PROD 번호</span>
+                    <span id="drawerProd" class="font-semibold text-slate-700">8215047</span>
+                  </div>
+                  <div>
+                    <span class="text-[10px] text-slate-400 block font-medium">Material 코드</span>
+                    <span id="drawerMaterial" class="font-semibold text-slate-700">KLEAA4944O139</span>
+                  </div>
+                  <div>
+                    <span class="text-[10px] text-slate-400 block font-medium">변환 호기옵션</span>
+                    <span id="drawerOption" class="font-semibold text-slate-700">KLEAA4944O139</span>
+                  </div>
+                  <div class="col-span-2">
+                    <span class="text-[10px] text-slate-400 block font-medium">설계 도면번호 (Revision 포함)</span>
+                    <span id="drawerDrawing" class="font-semibold text-slate-700 text-xs">DTLR-TDS-KLEAA (Rev09)</span>
+                  </div>
+                  <div class="col-span-2">
+                    <span class="text-[10px] text-slate-400 block font-medium">최종 납품 예정일</span>
+                    <span id="drawerDelivery" class="font-bold text-blue-600 text-xs">2026-07-01</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 공정 기록 특이사항 메모장 -->
+              <div class="space-y-2">
+                <div class="flex justify-between items-center">
+                  <h4 class="text-xs font-bold text-slate-800 border-l-2 border-purple-500 pl-2">특이사항 및 작업 메모</h4>
+                  <span class="text-[10px] text-emerald-600 font-medium animate-pulse flex items-center gap-1">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> 수동 모드에서 자동 저장
+                  </span>
+                </div>
+                <textarea id="drawerNotes" oninput="autoSaveDrawerNotes()" rows="4" placeholder="작업 특이사항, 부품 도포 현황, 품질 검증 특이 내용 등을 자유롭게 기입하세요." class="w-full bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all focus:outline-none"></textarea>
+              </div>
+
+              <button id="clearManualOverrides" onclick="clearSelectedManualOverrides()" class="hidden w-full border border-violet-200 rounded-lg px-3 py-2 text-violet-700 text-xs font-semibold">이 장비 수동 보정 해제 · V5 실적 복원</button>
+              <!-- 출력 단축 바 -->
+              <div class="flex gap-2.5 pt-4">
+                <button onclick="closeDrawer()" class="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2.5 rounded-lg text-center transition-colors">
+                  상세창 닫기
+                </button>
+                <button onclick="printJobCard()" class="bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 p-2.5 rounded-lg transition-colors flex items-center justify-center" title="작업 지시서 출력">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>
+                </button>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CSP 안전 확인 리셋용 커스텀 확인 모달 -->
+  <div id="resetConfirmModal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center hidden">
+    <div class="bg-white rounded-xl p-6 max-w-sm w-full mx-4 shadow-2xl border border-slate-100">
+      <div class="flex items-center gap-3 text-amber-600 mb-3">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+        <h3 class="font-bold text-slate-900 text-base">데이터 저장 리셋 확인</h3>
+      </div>
+      <p class="text-xs text-slate-500 leading-relaxed mb-5">편집했거나 외부에서 업로드 병합한 전체 일정 데이터가 파기되며, 빈 목록으로 초기화됩니다. 계속하시겠습니까?</p>
+      <div class="flex justify-end gap-2 text-xs font-semibold">
+        <button onclick="closeResetConfirm()" class="px-4 py-2 rounded bg-slate-100 text-slate-600 hover:bg-slate-200">취소</button>
+        <button onclick="executeDataReset()" class="px-4 py-2 rounded bg-red-600 hover:bg-red-700 text-white shadow-sm">리셋 실행</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 푸터 영역 -->
+  <footer class="bg-slate-900 border-t border-slate-800 py-6 text-center text-xs text-slate-500">
+    <div class="max-w-[1600px] mx-auto px-6 flex flex-col md:flex-row justify-between items-center gap-4">
+      <p>© 2026 PRO-TRACKER 스마트 생산 관리 플랫폼 (과거 이력 지원 에디션). All rights reserved.</p>
+      <div class="flex gap-4">
+        <a href="#" class="hover:text-slate-300">내부 표준 생산 절차서</a>
+        <a href="#" class="hover:text-slate-300">도면 형상 정보 관리</a>
+        <a href="#" class="hover:text-slate-300">기술 지원</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 브라우저 알림 다이얼로그 (커스텀 Toast 형태) -->
+  <div id="toastMessage" class="fixed bottom-6 right-6 bg-slate-900 text-white px-5 py-3.5 rounded-xl shadow-xl border border-slate-800 z-50 flex items-center gap-3 transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none">
+    <div id="toastIndicator" class="w-2 h-2 rounded-full bg-blue-500 animate-ping"></div>
+    <span class="text-xs font-semibold" id="toastText">성공적으로 갱신되었습니다.</span>
+  </div>
+
+  <script>
+    // 오늘 날짜 기준일 (2026년 7월 1일)
+    function kstDay(offset=0) { const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(Date.now()+offset*86400000)); const get=t=>parts.find(p=>p.type===t).value; return `${get('year')}-${get('month')}-${get('day')}`; }
+    let TODAY_STANDARD = kstDay();
+    const isUrgentDate = d => !!d && d >= TODAY_STANDARD && d <= kstDay(1);
+    const fields = ['chwibu','panelFront','panelLeft','panelRight','finalWiring','box'];
+    // 과거 일정 정리 기준: 2026-12-08 이전 (당일 제외). 실제 V5 기록과 수동 원본은 유지한다.
+    const HISTORICAL_COMPLETE_BEFORE = '2026-12-08';
+    function isHistoricalComplete(item) {
+      const m=String(item?.deliveryDate??'').trim().match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/);
+      if(!m)return false;
+      const y=+m[1],mo=+m[2],d=+m[3],dt=new Date(Date.UTC(y,mo-1,d));
+      if(dt.getUTCFullYear()!==y||dt.getUTCMonth()!==mo-1||dt.getUTCDate()!==d)return false;
+      return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}` < HISTORICAL_COMPLETE_BEFORE;
+    }
+    const checkedOf = (item,k) => isHistoricalComplete(item)||item[k]===true;
+    const progressOf = item => Math.round(fields.filter(k=>checkedOf(item,k)).length*100/fields.length);
+    const esc = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    let liveMode = true, liveRows = [], historicalRows = [], liveReady = false;
+    let liveStatus = 'V5 연결 대기 중';
+    let activeJobsBySN = new Map();
+    function currentJobs(item) { return liveReady ? (activeJobsBySN.get(manualSN(item)) || []) : []; }
+    function hasCurrentJob(item) { return currentJobs(item).length > 0; }
+    function jobHTML(job, showProcess=false, extraClass='') {
+      const state=job.state==='held'?'보류':job.state==='paused'?'일시정지':'작업 중';
+      const names=job.workers.join(', ')||'작업자 미기재';
+      return `<div class="current-job ${job.state==='running'?'':'paused'} ${extraClass}" title="${esc(job.process+' · '+state+' · '+names)}"><span class="job-state">${showProcess?esc(job.process)+' · ':''}${state}</span><span class="job-names">${esc(names)}</span></div>`;
+    }
+    function processWorkersHTML(item,field) { return currentJobs(item).filter(j=>j.fields.includes(field)).map(j=>jobHTML(j,j.process.startsWith('BOX')||j.process==='전체 결선')).join(''); }
+    function otherWorkersHTML(item) { return currentJobs(item).filter(j=>!j.fields.length).map(j=>jobHTML(j,true,'current-job-summary')).join(''); }
+    function allWorkersHTML(item) { return currentJobs(item).map(j=>jobHTML(j,true,'current-job-summary')).join('')||'<span class="text-slate-500 text-xs">'+(liveReady?'현재 진행 중인 작업 없음':'V5 연결 미확인 · 작업자 확인 불가')+'</span>'; }
+
+    const manualStorageKey = 'PRO_TRACKER_DATA';
+    function readManual() { try { const x=JSON.parse(localStorage.getItem(manualStorageKey)||'[]'); return Array.isArray(x)?x.filter(r=>r&&typeof r==='object'):[]; } catch(e){return [];} }
+    function manualSN(row) {
+      const key=String(row?.sn??'').trim().toUpperCase().replace(/\s+/g,'');
+      return key&&!['-','수동입력','N/A','미지정'].includes(key)&&!key.startsWith('하네스_')?key:'';
+    }
+    // 명시적 수동 변경값을 자동 실적과 분리한다. 이전 버전의 저장값도 읽는다.
+    function manualOverrides(row) {
+      const result={};
+      if(!row)return result;
+      for(const k of fields){
+        if(row._manualOverrides && typeof row._manualOverrides==='object'){
+          if(typeof row._manualOverrides[k]==='boolean')result[k]=row._manualOverrides[k];
+        }else if(row._v5Baseline && typeof row._v5Baseline[k]==='boolean'){
+          if(typeof row[k]==='boolean' && row[k]!==row._v5Baseline[k])result[k]=row[k];
+        }else if(row[k]===true){result[k]=true;}
+      }
+      return result;
+    }
+    function setManualField(row,k,value){
+      if(!fields.includes(k))return;
+      row._manualOverrides=manualOverrides(row);
+      row._manualOverrides[k]=Boolean(value);
+      row[k]=Boolean(value);
+    }
+    function hasManualOverride(row){return Object.keys(manualOverrides(row)).length>0;}
+    function completionSource(row){return isHistoricalComplete(row)?'과거 일정 일괄완료 (V5 실적 아님)':hasManualOverride(row)?'V5 + 수동 보정 (이 PC)':'V5 실적 / 수동 보정 없음';}
+    function mergeManualRows(fresh,saved,keepExtra=true){
+      const oldBySN=new Map(), used=new Set(), freshKeys=new Set();
+      for(const r of saved){const k=manualSN(r);if(k&&!oldBySN.has(k))oldBySN.set(k,r);}
+      const merged=[];
+      for(const r of fresh){
+        const k=manualSN(r);if(k&&freshKeys.has(k))continue;if(k)freshKeys.add(k);
+        const old=k?oldBySN.get(k):null;if(old)used.add(old);
+        const overrides=manualOverrides(old);
+        const next={...r,notes:old?.notes??r.notes??'',_v5Baseline:{},_manualOverrides:overrides}; delete next.currentJobs;
+        for(const field of fields){const auto=r[field]===true;next._v5Baseline[field]=auto;next[field]=typeof overrides[field]==='boolean'?overrides[field]:auto;}
+        merged.push(next);
+      }
+      if(keepExtra)for(const r of saved){const k=manualSN(r);if(used.has(r)||(k&&freshKeys.has(k)))continue;if(k)freshKeys.add(k);merged.push({...r,active:false,_manualOverrides:manualOverrides(r)});}
+      return keepExtra?merged.map((r,i)=>({...r,id:i+1,active:false})):merged;
+    }
+
+    // --- 기본 탑재된 샘플 백업 데이터 (과거 6월 일정 추가) ---
+    const DEFAULT_PRODUCTION_DATA = [
+      // 지난 과거 일정 (완료 상태)
+      { id: 1, division: "ACM", equipment: "DTLR-TDS-KLEAA", sn: "KLEAA4944O139-2604010", plnd: "463880410", prod: "8215001", material: "KLEAA4944O139", option: "KLEAA4944O139", drawing: "DTLR-TDS-KLEAA (Rev09)", deliveryDate: "2026-06-10", chwibu: true, panelFront: true, panelLeft: true, panelRight: true, box: true, notes: "6월 10일 납기분. 최종 품질 성적서 발행 및 적기 양도 완료." },
+      { id: 2, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC002-ON031-2604015", plnd: "463968410", prod: "8321101", material: "LTDT274031FQ", option: "LTD040D-02BC002-ON031", drawing: "LTD040D-02BC002-MC00 (Rev19)", deliveryDate: "2026-06-18", chwibu: true, panelFront: true, panelLeft: true, panelRight: true, box: true, notes: "과거 납품 처리 완료." },
+      
+      // 지난 과거 일정 (납기 지연 상태 - 100% 미완료)
+      { id: 3, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC002-ON031-2604022", plnd: "463968415", prod: "8321115", material: "LTDT274031FQ", option: "LTD040D-02BC002-ON031", drawing: "LTD040D-02BC002-MC00 (Rev19)", deliveryDate: "2026-06-25", chwibu: true, panelFront: true, panelLeft: false, panelRight: false, box: false, notes: "[⚠️긴급 공정 지연] 6월 25일 마감이었으나 부품 수급난으로 좌/우면 배선 미작업 상태. 일체 특근 조 편성 조립 요망." },
+      
+      // 현재 및 향후 일정들
+      { id: 8, division: "ACM", equipment: "DTLR-TDS-KLEAA", sn: "KLEAA4944O139-2604141", plnd: "463880503", prod: "8215047", material: "KLEAA4944O139", option: "KLEAA4944O139", drawing: "DTLR-TDS-KLEAA (Rev09)", deliveryDate: "2026-07-01", chwibu: true, panelFront: true, panelLeft: true, panelRight: false, box: false, notes: "초기 배치 테스트 진행 완료. 좌면까지 가공 완료되었으며 우면 조립 진행 대기 중." },
+      { id: 9, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC002-ON031-2604115", plnd: "463968463", prod: "8321307", material: "LTDT274031FQ", option: "LTD040D-02BC002-ON031", drawing: "LTD040D-02BC002-MC00 (Rev19)", deliveryDate: "2026-07-01", chwibu: true, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "입고 자재 점검 완료. 도어 취부 전 표면 도포 상태 양호." },
+      { id: 10, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC002-ON031-2604116", plnd: "463968464", prod: "8321308", material: "LTDT274031FQ", option: "LTD040D-02BC002-ON031", drawing: "LTD040D-02BC002-MC00 (Rev19)", deliveryDate: "2026-07-01", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" },
+      { id: 11, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC002-ON031-2604117", plnd: "463968465", prod: "8321309", material: "LTDT274031FQ", option: "LTD040D-02BC002-ON031", drawing: "LTD040D-02BC002-MC00 (Rev19)", deliveryDate: "2026-07-02", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" },
+      { id: 12, division: "ACM", equipment: "TDS010DC_2B", sn: "LTD040D-02BC002-ON012-260111", plnd: "463968412", prod: "8321111", material: "LTDT274012CR", option: "LTD040D-02BC002-ON012", drawing: "LTD040D-02BC002-MC00 (Rev18)", deliveryDate: "2026-08-15", chwibu: true, panelFront: true, panelLeft: true, panelRight: true, box: true, notes: "전면/좌면/우면 및 BOX 조립까지 전체 공정 최종 패스 및 검수 완료." },
+      { id: 13, division: "ACM", equipment: "TDS010DC_2B", sn: "LTD040D-02BC002-ON012-260112", plnd: "463968413", prod: "8321112", material: "LTDT274012CR", option: "LTD040D-02BC002-ON012", drawing: "LTD040D-02BC002-MC00 (Rev18)", deliveryDate: "2026-08-20", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" },
+      { id: 14, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC012-ON126-260200", plnd: "463968200", prod: "8321200", material: "LTDT256126AD", option: "LTD040D-02BC012-ON126", drawing: "LTD040D-02BC012-MC00 (Rev34)", deliveryDate: "2026-09-10", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" },
+      { id: 154, division: "ACM", equipment: "TDS010DC_2B", sn: "LTD040D-02BC002-ON012-260135", plnd: "", prod: "", material: "LTDT274012CR", option: "LTD040D-02BC002-ON012", drawing: "LTD040D-02BC002-MC00 (Rev18)", deliveryDate: "2026-12-31", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" },
+      { id: 155, division: "ACM", equipment: "TDS010DC_2B", sn: "LTD040D-02BC002-ON012-260136", plnd: "", prod: "", material: "LTDT274012CR", option: "LTD040D-02BC002-ON012", drawing: "LTD040D-02BC002-MC00 (Rev18)", deliveryDate: "2026-12-31", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" },
+      { id: 156, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC012-ON126-260363", plnd: "", prod: "", material: "LTDT256126AD", option: "LTD040D-02BC012-ON126", drawing: "LTD040D-02BC012-MC00 (Rev34)", deliveryDate: "2026-12-31", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" },
+      { id: 157, division: "ACM", equipment: "TDS010DC_*", sn: "LTD040D-02BC012-ON126-260364", plnd: "", prod: "", material: "LTDT256126AD", option: "LTD040D-02BC012-ON126", drawing: "LTD040D-02BC012-MC00 (Rev34)", deliveryDate: "2026-12-31", chwibu: false, panelFront: false, panelLeft: false, panelRight: false, box: false, notes: "" }
+    ];
+
+    let productionData = [];
+    // UI 제어 상태 변수
+    let filteredData = [...productionData];
+    let currentPage = 1;
+    const itemsPerPage = 10;
+    let selectedItemIdForDrawer = null;
+
+    // 차트 전역 인스턴스 저장소
+    let monthlyChartInstance = null;
+    let equipmentChartInstance = null;
+
+    // 실시간 자동 저장 함수
+    function saveToLocalStorage() {
+      if (!liveMode) { try { localStorage.setItem(manualStorageKey, JSON.stringify(productionData.map(({currentJobs,...r})=>r))); } catch(e) { showToast('수동 데이터 저장 실패 · 브라우저 저장공간을 확인하세요.',true); } }
+    }
+
+    // 데이터 복원 UI 트리거 (안전한 자체 모달 실행)
+    function triggerResetConfirm() {
+      if (liveMode) return;
+      document.getElementById('resetConfirmModal').classList.remove('hidden');
+    }
+
+    function closeResetConfirm() {
+      document.getElementById('resetConfirmModal').classList.add('hidden');
+    }
+
+    function executeDataReset() {
+      if (liveMode) return;
+      localStorage.removeItem('PRO_TRACKER_DATA');
+      productionData = [];
+      filteredData = [...productionData];
+      currentPage = 1;
+      
+      const badge = document.getElementById('fileStatusBadge');
+      if (badge) {
+        badge.className = "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs px-3 py-1.5 rounded-lg font-medium flex items-center gap-2";
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> 수동 데이터 초기화`;
+      }
+
+      closeResetConfirm();
+      updateDashboard();
+      showToast("모든 장비의 일정 상태가 빈 목록으로 초기화되었습니다.", false, true);
+    }
+
+    // 파일 선택 이벤트 연계 핸들러
+    function handleFileSelect(event) {
+      const file = event.target.files[0];
+      if (file) {
+        handleIncomingFile(file);
+      }
+    }
+
+    // 파일 라우터 및 분석 통합 처리부
+    function handleIncomingFile(file) {
+      if (liveMode) return;
+      const fileName = file.name;
+      const extension = fileName.substring(fileName.lastIndexOf('.')).toLowerCase();
+
+      if (extension === '.xlsx' || extension === '.xls') {
+        parseExcelFile(file);
+      } else if (extension === '.csv') {
+        parseCSVFile(file);
+      } else {
+        showToast("지원하지 않는 파일 형식입니다. (.csv, .xlsx, .xls 형식만 지원)", true);
+      }
+    }
+
+    // CSV 파일 해석 (PapaParse)
+    function parseCSVFile(file) {
+      Papa.parse(file, {
+        header: false,
+        skipEmptyLines: true,
+        encoding: "UTF-8",
+        complete: function(results) {
+          processParsedRows(results.data, file.name);
+        },
+        error: function(err) {
+          showToast("CSV 분석 처리 중 오류가 발생했습니다: " + err.message, true);
+        }
+      });
+    }
+
+    // 엑셀 바이너리 파싱 (SheetJS)
+    function parseExcelFile(file) {
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          const data = new Uint8Array(e.target.result);
+          const workbook = XLSX.read(data, { type: 'array', cellDates: true });
+          const firstSheetName = workbook.SheetNames[0];
+          const worksheet = workbook.Sheets[firstSheetName];
+          
+          const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+          
+          if (rows && rows.length > 0) {
+            processParsedRows(rows, file.name);
+          } else {
+            showToast("엑셀 파일에 유효한 시트 데이터가 없습니다.", true);
+          }
+        } catch (err) {
+          showToast("엑셀 파싱 중 에러 발생: " + err.message, true);
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    // 파싱 완료된 데이터 통합 가공 처리기
+    function processParsedRows(rows, fileName) {
+      if (liveMode) return;
+      if (!rows || rows.length < 2) {
+        showToast("행 데이터가 부족하여 분석할 수 없습니다.", true);
+        return;
+      }
+
+      // 테이블 헤더 열 인덱스 자동 추적
+      let headerRowIndex = -1;
+      for (let i = 0; i < Math.min(rows.length, 15); i++) {
+        const row = rows[i];
+        if (row && row.some(cell => {
+          if (!cell) return false;
+          const str = String(cell).trim();
+          return str.includes('사업부') || str.includes('장비명') || str.includes('CSK S/N');
+        })) {
+          headerRowIndex = i;
+          break;
+        }
+      }
+
+      if (headerRowIndex === -1) {
+        showToast("표준 열 헤더(사업부, 장비명, CSK S/N)를 찾을 수 없습니다.", true);
+        return;
+      }
+
+      const headers = rows[headerRowIndex].map(h => h ? String(h).trim() : '');
+      let addedCount = 0;
+      let updatedCount = 0;
+
+      for (let i = headerRowIndex + 1; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row) continue;
+        
+        const hasKeyInfo = row.some(cell => cell !== undefined && cell !== null && String(cell).trim() !== '');
+        if (!hasKeyInfo) continue;
+
+        const item = {
+          id: null,
+          division: "ACM",
+          equipment: "",
+          sn: "",
+          plnd: "",
+          prod: "",
+          material: "",
+          option: "",
+          drawing: "",
+          deliveryDate: "",
+          chwibu: false,
+          panelFront: false,
+          panelLeft: false,
+          panelRight: false,
+          box: false,
+          notes: ""
+        };
+
+        const assumedExportRow = headers.some((h,j)=>h==='완료 표시 기준' && String(row[j]??'').startsWith('과거 일정 일괄완료'));
+        const presentHeaders = {
+          chwibu: false,
+          panelFront: false,
+          panelLeft: false,
+          panelRight: false,
+          box: false,
+          finalWiring: false,
+          notes: false
+        };
+
+        headers.forEach((header, colIdx) => {
+          if (!header) return;
+          const val = row[colIdx] !== undefined && row[colIdx] !== null ? row[colIdx] : '';
+
+          switch(header) {
+            case '사업부': item.division = String(val).trim() || "ACM"; break;
+            case '장비명': item.equipment = String(val).trim(); break;
+            case 'CSK S/N': item.sn = String(val).trim(); break;
+            case 'PLND': item.plnd = String(val).trim(); break;
+            case 'PROD': item.prod = String(val).trim(); break;
+            case 'Material': item.material = String(val).trim(); break;
+            case '변환 호기옵션': item.option = String(val).trim(); break;
+            case '도면번호': item.drawing = String(val).trim(); break;
+            case '납품일': item.deliveryDate = formatCorrectDate(val); break;
+            case '취부': 
+              item.chwibu = checkStatusValue(val); 
+              presentHeaders.chwibu = true;
+              break;
+            case '판넬': 
+              const singlePanelVal = checkStatusValue(val);
+              item.panelFront = singlePanelVal;
+              item.panelLeft = singlePanelVal;
+              item.panelRight = singlePanelVal;
+              presentHeaders.panelFront = true;
+              presentHeaders.panelLeft = true;
+              presentHeaders.panelRight = true;
+              break;
+            case '판넬(정면)':
+            case '판넬_정면':
+            case '정면':
+              item.panelFront = checkStatusValue(val); 
+              presentHeaders.panelFront = true;
+              break;
+            case '판넬(좌면)':
+            case '판넬_좌면':
+            case '좌면':
+              item.panelLeft = checkStatusValue(val); 
+              presentHeaders.panelLeft = true;
+              break;
+            case '판넬(우면)':
+            case '판넬_우면':
+            case '우면':
+              item.panelRight = checkStatusValue(val); 
+              presentHeaders.panelRight = true;
+              break;
+            case '최종결선': item.finalWiring = checkStatusValue(val); presentHeaders.finalWiring = true; break;
+            case 'BOX': 
+              item.box = checkStatusValue(val); 
+              presentHeaders.box = true;
+              break;
+            case '특이사항':
+            case '메모':
+            case '비고':
+            case '특이사항 및 메모':
+              item.notes = String(val).trim();
+              presentHeaders.notes = true;
+              break;
+          }
+        });
+
+        if (!item.sn) continue;
+        if(assumedExportRow) for(const field of fields){presentHeaders[field]=false;item[field]=false;}
+
+        const existingIdx = productionData.findIndex(x => x.sn && x.sn === item.sn);
+        
+        if (existingIdx !== -1) {
+          const existingItem = productionData[existingIdx];
+          
+          if (item.division) existingItem.division = item.division;
+          if (item.equipment) existingItem.equipment = item.equipment;
+          if (item.plnd) existingItem.plnd = item.plnd;
+          if (item.prod) existingItem.prod = item.prod;
+          if (item.material) existingItem.material = item.material;
+          if (item.option) existingItem.option = item.option;
+          if (item.drawing) existingItem.drawing = item.drawing;
+          if (item.deliveryDate) {
+            existingItem.deliveryDate = item.deliveryDate;
+          }
+          
+          if (presentHeaders.chwibu) setManualField(existingItem,'chwibu',item.chwibu);
+          if (presentHeaders.panelFront) setManualField(existingItem,'panelFront',item.panelFront);
+          if (presentHeaders.panelLeft) setManualField(existingItem,'panelLeft',item.panelLeft);
+          if (presentHeaders.panelRight) setManualField(existingItem,'panelRight',item.panelRight);
+          if (presentHeaders.box) setManualField(existingItem,'box',item.box);
+          if (presentHeaders.finalWiring) setManualField(existingItem,'finalWiring',item.finalWiring);
+          
+          if (presentHeaders.notes && item.notes) {
+            existingItem.notes = item.notes;
+          }
+          updatedCount++;
+        } else {
+          const maxId = productionData.reduce((max, x) => x.id > max ? x.id : max, 0);
+          item.id = maxId + 1;
+          item._manualOverrides={};
+          for(const k of fields)if(presentHeaders[k])setManualField(item,k,item[k]);
+          productionData.push(item);
+          addedCount++;
+        }
+      }
+
+      if (addedCount > 0 || updatedCount > 0) {
+        filteredData = [...productionData];
+        currentPage = 1;
+        
+        const badge = document.getElementById('fileStatusBadge');
+        if (badge) {
+          badge.className = "bg-blue-500/10 text-blue-400 border border-blue-500/20 text-xs px-3 py-1.5 rounded-lg font-medium flex items-center gap-2";
+          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-blue-400 animate-pulse"></span> 데이터 스마트 병합됨: ${esc(fileName)} (신규: ${addedCount}대 / 업데이트: ${updatedCount}대)`;
+        }
+
+        saveToLocalStorage();
+        updateDashboard();
+        showToast(`성공적으로 데이터를 병합했습니다. (신규 추가: ${addedCount}대, 정보 갱신: ${updatedCount}대)`);
+      } else {
+        showToast("병합할 수 있는 유효한 생산 일정 데이터를 찾지 못했습니다.", true);
+      }
+    }
+
+    function formatCorrectDate(val) {
+      if (!val) return '';
+      
+      if (val instanceof Date) {
+        const yyyy = val.getFullYear();
+        const mm = String(val.getMonth() + 1).padStart(2, '0');
+        const dd = String(val.getDate()).padStart(2, '0');
+        return `${yyyy}-${mm}-${dd}`;
+      }
+
+      const strVal = String(val).trim();
+      const cleanVal = strVal.replace(/\./g, '-');
+      const dateParts = cleanVal.split('-');
+      if (dateParts.length === 3) {
+        return cleanVal;
+      }
+      return strVal;
+    }
+
+    function checkStatusValue(val) {
+      if (!val) return false;
+      const lower = String(val).trim().toLowerCase();
+      return lower === 'true' || lower === 'o' || lower === '완료' || lower === '1';
+    }
+
+    // --- 대시보드 렌더링 및 통계 계산 센터 ---
+    function updateDashboard() {
+      calculateKPIs();
+      rebuildFilterDropdowns();
+      if (typeof Chart !== "undefined") rebuildCharts();
+      applyFilters(true);
+    }
+
+    function calculateKPIs() {
+      const total = productionData.length;
+      document.getElementById('kpiTotalCount').innerText = `${total} 대`;
+
+      const acmCount = productionData.filter(x => x.division === 'ACM').length;
+      const acmRatio = total > 0 ? Math.round((acmCount / total) * 100) : 0;
+      document.getElementById('kpiAcmRatio').innerText = `${acmRatio}%`;
+
+      let totalEarnedProgress = 0;
+      productionData.forEach(item => {
+        let earned = progressOf(item);
+        totalEarnedProgress += earned;
+      });
+      const avgProgress = total > 0 ? Math.round(totalEarnedProgress / total) : 0;
+      document.getElementById('kpiProgressPercent').innerText = `${avgProgress}%`;
+      document.getElementById('kpiProgressBar').style.width = `${avgProgress}%`;
+
+      let overdueCount = 0;
+      let urgentCount = 0;
+
+      productionData.forEach(item => {
+        if (!item.deliveryDate) return;
+        
+        let progress = progressOf(item);
+
+        if (item.deliveryDate < TODAY_STANDARD && progress < 100) {
+          overdueCount++;
+        }
+        
+        if (isUrgentDate(item.deliveryDate) && progress < 100) {
+          urgentCount++;
+        }
+      });
+
+      document.getElementById('kpiUrgentCount').innerText = `지연 ${overdueCount} / 긴급 ${urgentCount}`;
+
+      const drawings = productionData.map(x => x.drawing).filter(Boolean);
+      const uniqueDrawings = [...new Set(drawings)];
+      document.getElementById('kpiDrawingCount').innerText = `${uniqueDrawings.length} 종`;
+
+      const drawMap = Object.create(null);
+      let maxDrawName = "정보 없음";
+      let maxDrawCount = 0;
+      drawings.forEach(d => {
+        drawMap[d] = (drawMap[d] || 0) + 1;
+        if (drawMap[d] > maxDrawCount) {
+          maxDrawCount = drawMap[d];
+          maxDrawName = d;
+        }
+      });
+      const shortDrawName = maxDrawName.length > 20 ? maxDrawName.substring(0, 18) + "..." : maxDrawName;
+      document.getElementById('kpiMaxDrawing').innerText = `${shortDrawName} (${maxDrawCount}건)`;
+    }
+
+    function rebuildFilterDropdowns() {
+      const divisionSelect = document.getElementById('filterDivisionSelect');
+      const equipmentSelect = document.getElementById('filterEquipmentSelect');
+
+      const prevDiv = divisionSelect.value;
+      const prevEq = equipmentSelect.value;
+
+      divisionSelect.innerHTML = '<option value="All">전체 사업부</option>';
+      equipmentSelect.innerHTML = '<option value="All">전체 장비 모델</option>';
+
+      const divisions = [...new Set(productionData.map(x => x.division).filter(Boolean))];
+      divisions.forEach(d => {
+        const opt = document.createElement('option');
+        opt.value = d; opt.innerText = d;
+        divisionSelect.appendChild(opt);
+      });
+
+      const equipments = [...new Set(productionData.map(x => x.equipment).filter(Boolean))];
+      equipments.forEach(eq => {
+        const opt = document.createElement('option');
+        opt.value = eq; opt.innerText = eq;
+        equipmentSelect.appendChild(opt);
+      });
+
+      if (divisions.includes(prevDiv)) divisionSelect.value = prevDiv;
+      if (equipments.includes(prevEq)) equipmentSelect.value = prevEq;
+    }
+
+    function rebuildCharts() {
+      const monthlyCounts = {};
+      productionData.forEach(item => {
+        if (!item.deliveryDate) return;
+        const monthMatch = item.deliveryDate.match(/^(\d{4}-\d{2})/);
+        if (monthMatch) {
+          const month = monthMatch[1];
+          monthlyCounts[month] = (monthlyCounts[month] || 0) + 1;
+        }
+      });
+
+      const monthsSorted = Object.keys(monthlyCounts).sort();
+      const datasetValues = monthsSorted.map(m => monthlyCounts[m]);
+      const friendlyMonthLabels = monthsSorted.map(m => {
+        const p = m.split('-');
+        return `${p[0].substring(2)}년 ${p[1]}월`;
+      });
+
+      if (monthlyChartInstance) monthlyChartInstance.destroy();
+      const ctx1 = document.getElementById('monthlyDeliveryChart').getContext('2d');
+      monthlyChartInstance = new Chart(ctx1, {
+        type: 'bar',
+        data: {
+          labels: friendlyMonthLabels,
+          datasets: [{
+            label: '월별 계획 수량 (대)',
+            data: datasetValues,
+            backgroundColor: '#3b82f6',
+            hoverBackgroundColor: '#1d4ed8',
+            borderRadius: 6,
+            barThickness: 28,
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false }
+          },
+          scales: {
+            y: {
+              beginAtZero: true,
+              grid: { color: '#f1f5f9' },
+              ticks: { precision: 0 }
+            },
+            x: {
+              grid: { display: false }
+            }
+          }
+        }
+      });
+
+      const eqCounts = Object.create(null);
+      productionData.forEach(item => {
+        if (item.equipment) {
+          eqCounts[item.equipment] = (eqCounts[item.equipment] || 0) + 1;
+        }
+      });
+
+      const eqSorted = Object.keys(eqCounts).sort((a,b) => eqCounts[b] - eqCounts[a]);
+      const topFiveEq = eqSorted.slice(0, 4);
+      let othersSum = 0;
+      eqSorted.slice(4).forEach(o => othersSum += eqCounts[o]);
+
+      const shareLabels = [...topFiveEq];
+      const shareData = topFiveEq.map(e => eqCounts[e]);
+      if (othersSum > 0) {
+        shareLabels.push('기타 기종');
+        shareData.push(othersSum);
+      }
+
+      if (equipmentChartInstance) equipmentChartInstance.destroy();
+      const ctx2 = document.getElementById('equipmentShareChart').getContext('2d');
+      
+      const themeColors = ['#2563eb', '#3b82f6', '#6366f1', '#a855f7', '#cbd5e1'];
+      equipmentChartInstance = new Chart(ctx2, {
+        type: 'doughnut',
+        data: {
+          labels: shareLabels,
+          datasets: [{
+            data: shareData,
+            backgroundColor: themeColors,
+            borderWidth: 1,
+            hoverOffset: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false }
+          },
+          cutout: '70%'
+        }
+      });
+
+      const legendBox = document.getElementById('equipmentChartLegend');
+      legendBox.innerHTML = '';
+      shareLabels.forEach((label, i) => {
+        const itemHtml = `
+          <div class="flex items-center gap-1.5 bg-slate-50 px-2 py-1 rounded border">
+            <span class="w-2.5 h-2.5 rounded-full inline-block" style="background-color: ${themeColors[i % themeColors.length]}"></span>
+            <span class="text-slate-600">${esc(label)} (${shareData[i]}대)</span>
+          </div>
+        `;
+        legendBox.innerHTML += itemHtml;
+      });
+    }
+
+    function toggleDatePeriodLayout() {
+      const period = document.getElementById('filterDatePeriod').value;
+      const customContainer = document.getElementById('customDateRangeContainer');
+      document.getElementById('monthRangeContainer').classList.toggle('hidden',period!=='Month');
+      if(period==='Month'&&!document.getElementById('filterMonth').value)document.getElementById('filterMonth').value=TODAY_STANDARD.slice(0,7);
+      if (period === 'Custom') {
+        customContainer.classList.remove('hidden');
+      } else {
+        customContainer.classList.add('hidden');
+        document.getElementById('filterStartDate').value = '';
+        document.getElementById('filterEndDate').value = '';
+      }
+      applyFilters();
+    }
+
+    function shiftFilterMonth(step){
+      const el=document.getElementById('filterMonth');
+      if(step===0){el.value=TODAY_STANDARD.slice(0,7);}
+      else {const [y,m]=(el.value||TODAY_STANDARD.slice(0,7)).split('-').map(Number);const d=new Date(Date.UTC(y,m-1+step,1));el.value=`${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}`;}
+      applyFilters();
+    }
+    function deliveryMonth(value){const m=String(value??'').trim().match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:$|[ T])/);return m&&+m[2]>=1&&+m[2]<=12?`${m[1]}-${m[2].padStart(2,'0')}`:'';}
+    function refreshMonthSummary(){
+      const el=document.getElementById('monthSummary');
+      if(document.getElementById('filterDatePeriod').value!=='Month'){el.textContent='';return;}
+      const month=document.getElementById('filterMonth').value||TODAY_STANDARD.slice(0,7);
+      const complete=filteredData.filter(r=>progressOf(r)===100).length;
+      const started=filteredData.filter(r=>progressOf(r)<100&&(progressOf(r)>0||hasCurrentJob(r))).length;
+      el.textContent=`${month.replace('-','년 ')}월 · 조회 ${filteredData.length}대 / 완료 ${complete}대 / 진행 중 ${started}대 / 미착수 ${filteredData.length-complete-started}대`;
+    }
+    // 다차원 필터링 및 납기 범위 분석 기능
+    function applyFilters(keepPage = false) {
+      const search = document.getElementById('filterSearchInput').value.toLowerCase();
+      const division = document.getElementById('filterDivisionSelect').value;
+      const equipment = document.getElementById('filterEquipmentSelect').value;
+      const status = document.getElementById('filterStatusSelect').value;
+      
+      const period = document.getElementById('filterDatePeriod').value;
+      const startDate = document.getElementById('filterStartDate').value;
+      const endDate = document.getElementById('filterEndDate').value;
+      const month = document.getElementById('filterMonth').value || TODAY_STANDARD.slice(0,7);
+
+      filteredData = productionData.filter(item => {
+        const matchSearch = !search || 
+          (item.sn && item.sn.toLowerCase().includes(search)) ||
+          (item.equipment && item.equipment.toLowerCase().includes(search)) ||
+          (item.drawing && item.drawing.toLowerCase().includes(search)) ||
+          (item.material && item.material.toLowerCase().includes(search)) ||
+          currentJobs(item).some(j=>j.workers.some(w=>w.toLowerCase().includes(search))||j.process.toLowerCase().includes(search));
+
+        const matchDiv = division === 'All' || item.division === division;
+        const matchEq = equipment === 'All' || item.equipment === equipment;
+
+        let matchPeriod = period === 'All' || !!item.deliveryDate;
+        if (item.deliveryDate) {
+          if (period === 'Past') {
+            matchPeriod = item.deliveryDate < TODAY_STANDARD;
+          } else if (period === 'Today') {
+            matchPeriod = item.deliveryDate === TODAY_STANDARD;
+          } else if (period === 'Future') {
+            matchPeriod = item.deliveryDate > TODAY_STANDARD;
+          } else if (period === 'Month') {
+            matchPeriod = deliveryMonth(item.deliveryDate) === month;
+          } else if (period === 'Custom') {
+            if (startDate) {
+              matchPeriod = matchPeriod && (item.deliveryDate >= startDate);
+            }
+            if (endDate) {
+              matchPeriod = matchPeriod && (item.deliveryDate <= endDate);
+            }
+          }
+        }
+
+        let matchStatus = true;
+        let completeCount = 0;
+        if (checkedOf(item,'chwibu')) completeCount++;
+        if (checkedOf(item,'panelFront')) completeCount++;
+        if (checkedOf(item,'panelLeft')) completeCount++;
+        if (checkedOf(item,'panelRight')) completeCount++;
+        if (checkedOf(item,'box')) completeCount++;
+        if (checkedOf(item,'finalWiring')) completeCount++;
+
+        if (status === 'Unstarted') {
+          matchStatus = completeCount === 0 && !hasCurrentJob(item);
+        } else if (status === 'Incomplete') {
+          matchStatus = (completeCount > 0 || hasCurrentJob(item)) && completeCount < 6;
+        } else if (status === 'ActiveNow') {
+          matchStatus = hasCurrentJob(item);
+        } else if (status === 'Completed') {
+          matchStatus = completeCount === 6;
+        } else if (status === 'Overdue') {
+          matchStatus = !!item.deliveryDate && item.deliveryDate < TODAY_STANDARD && completeCount < 6;
+        }
+
+        return matchSearch && matchDiv && matchEq && matchPeriod && matchStatus;
+      });
+
+      currentPage = keepPage ? Math.max(1,Math.min(currentPage,Math.ceil(filteredData.length/itemsPerPage))) : 1;
+      renderTable();
+    }
+
+    function resetFilters() {
+      document.getElementById('filterSearchInput').value = '';
+      document.getElementById('filterDivisionSelect').value = 'All';
+      document.getElementById('filterEquipmentSelect').value = 'All';
+      document.getElementById('filterStatusSelect').value = 'All';
+      document.getElementById('filterDatePeriod').value = 'All';
+      
+      document.getElementById('filterStartDate').value = '';
+      document.getElementById('filterEndDate').value = '';
+      document.getElementById('customDateRangeContainer').classList.add('hidden');
+      document.getElementById('monthRangeContainer').classList.add('hidden');
+      document.getElementById('filterMonth').value=TODAY_STANDARD.slice(0,7);
+      applyFilters();
+    }
+
+    // --- 1) 현재 페이징에 완전히 연동된 정밀 아이템 추출기 ---
+    function getCurrentPageItems() {
+      const sortedData = [...filteredData].sort((a, b) => {
+        if (!a.deliveryDate) return 1;
+        if (!b.deliveryDate) return -1;
+        return a.deliveryDate.localeCompare(b.deliveryDate);
+      });
+      const startIdx = (currentPage - 1) * itemsPerPage;
+      const endIdx = Math.min(startIdx + itemsPerPage, sortedData.length);
+      return sortedData.slice(startIdx, endIdx);
+    }
+
+    function renderTable() {
+      refreshMonthSummary();
+      const tbody = document.getElementById('productionTableBody');
+      const emptyState = document.getElementById('emptyState');
+      tbody.innerHTML = '';
+
+      if (filteredData.length === 0) {
+        emptyState.classList.remove('hidden');
+        updatePaginationInfo(0);
+        lockLiveControls();
+        
+        // 데이터가 없으면 헤더 체크박스 초기화
+        document.getElementById('headerMasterAll').checked = false;
+        document.getElementById('headerMaster_chwibu').checked = false;
+        document.getElementById('headerMaster_panelFront').checked = false;
+        document.getElementById('headerMaster_panelLeft').checked = false;
+        document.getElementById('headerMaster_panelRight').checked = false;
+        document.getElementById('headerMaster_box').checked = false;
+        document.getElementById('headerMaster_finalWiring').checked = false;
+        return;
+      }
+      emptyState.classList.add('hidden');
+
+      const sortedData = [...filteredData].sort((a, b) => {
+        if (!a.deliveryDate) return 1;
+        if (!b.deliveryDate) return -1;
+        return a.deliveryDate.localeCompare(b.deliveryDate);
+      });
+
+      const startIdx = (currentPage - 1) * itemsPerPage;
+      const endIdx = Math.min(startIdx + itemsPerPage, sortedData.length);
+      const paginatedList = sortedData.slice(startIdx, endIdx);
+
+      // --- 2) 현재 페이지 내 공정 달성도 분석 및 헤더 체크박스 자동 바인딩 ---
+      if (paginatedList.length > 0) {
+        const allFullyComplete = paginatedList.every(item => checkedOf(item,'chwibu') && checkedOf(item,'panelFront') && checkedOf(item,'panelLeft') && checkedOf(item,'panelRight') && checkedOf(item,'box') && checkedOf(item,'finalWiring'));
+        document.getElementById('headerMasterAll').checked = allFullyComplete;
+
+        const allChwibu = paginatedList.every(item => checkedOf(item,'chwibu'));
+        document.getElementById('headerMaster_chwibu').checked = allChwibu;
+
+        const allPanelFront = paginatedList.every(item => checkedOf(item,'panelFront'));
+        document.getElementById('headerMaster_panelFront').checked = allPanelFront;
+
+        const allPanelLeft = paginatedList.every(item => checkedOf(item,'panelLeft'));
+        document.getElementById('headerMaster_panelLeft').checked = allPanelLeft;
+
+        const allPanelRight = paginatedList.every(item => checkedOf(item,'panelRight'));
+        document.getElementById('headerMaster_panelRight').checked = allPanelRight;
+
+        const allBox = paginatedList.every(item => checkedOf(item,'box'));
+        document.getElementById('headerMaster_box').checked = allBox;
+        document.getElementById('headerMaster_finalWiring').checked = paginatedList.every(item => checkedOf(item,'finalWiring'));
+      }
+
+      paginatedList.forEach((item) => {
+        let progress = progressOf(item);
+
+        let progressColorClass = 'bg-slate-300';
+        if (progress > 0 && progress < 100) progressColorClass = 'bg-blue-500';
+        if (progress === 100) progressColorClass = 'bg-emerald-500';
+
+        const isPastDate = item.deliveryDate && item.deliveryDate < TODAY_STANDARD;
+        const isOverdue = isPastDate && progress < 100;
+        const isUrgent = isUrgentDate(item.deliveryDate);
+
+        let trClass = 'hover:bg-slate-50/80';
+        if (isOverdue) {
+          trClass = 'bg-amber-50/70 hover:bg-amber-100/80';
+        } else if (isUrgent && progress < 100) {
+          trClass = 'bg-red-50/70 hover:bg-red-50';
+        }
+
+        let memoBadgeHtml = '';
+        if (item.notes && item.notes.trim() !== '') {
+          const safeNotes = esc(item.notes);
+          memoBadgeHtml = `
+            <div class="relative inline-block group ml-1 shrink-0 select-none">
+              <span class="text-amber-500 hover:text-amber-600 transition-colors cursor-pointer text-sm font-medium flex items-center justify-center p-0.5" title="마우스를 대면 메모를 확인합니다.">
+                💬
+              </span>
+              <div class="pointer-events-none absolute bottom-full right-0 mb-2 w-64 hidden group-hover:block bg-slate-900/95 backdrop-blur-sm text-white text-[11px] p-3 rounded-lg shadow-xl z-50 transition-all duration-200 border border-slate-700 font-normal text-left whitespace-pre-wrap leading-relaxed">
+                <div class="font-semibold text-amber-400 mb-1 flex items-center gap-1 border-b border-slate-700 pb-1">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
+                  </svg>
+                  실시간 작업 지시 및 특이사항
+                </div>
+                ${safeNotes}
+              </div>
+            </div>
+          `;
+        }
+
+        const overdueBadge = isOverdue ? `<span class="text-red-600 font-bold block text-[10px] animate-pulse">⚠️ 납기지연</span>` : '';
+        const isRowFullyCompleted = (progress === 100);
+
+        const rowHtml = `
+          <tr class="transition-colors border-b border-slate-100 ${trClass}">
+            <td class="py-3 px-4 text-center text-slate-400 font-medium border-r border-slate-100">${item.id}</td>
+            <td class="py-3 px-3 border-r border-slate-100">
+              <span class="bg-slate-100 text-slate-800 text-[10px] px-1.5 py-0.5 rounded font-bold">${esc(item.division)}</span>
+            </td>
+            <td class="py-3 px-3 font-semibold text-slate-800 border-r border-slate-100">${esc(item.equipment || '-')}${otherWorkersHTML(item)}</td>
+            <td class="py-3 px-3 select-all text-[12.5px] font-bold font-mono text-slate-950 border-r border-slate-100">${esc(item.sn || '-')}</td>
+            <td class="py-3 px-3 text-center border-r border-slate-100">
+              <span class="font-semibold ${isOverdue || isUrgent ? 'text-red-600 font-bold' : 'text-slate-700'}">${esc(item.deliveryDate || '-')}</span>
+              ${overdueBadge}${isHistoricalComplete(item) ? '<span class="block text-emerald-700 text-[10px] font-bold">과거 일정 일괄완료</span>' : ''}${hasManualOverride(item)&&!isHistoricalComplete(item)?'<span class="block text-violet-700 text-[10px] font-bold">수동 보정</span>':''}${hasCurrentJob(item) ? '<span class="block text-blue-700 text-[10px] font-bold">진행 작업 있음</span>' : ''}${item.history ? '<span class="block text-slate-500 text-[10px]">계획 외 이력</span>' : ''}
+            </td>
+            
+            <!-- 단일 행 일괄 토글 선택기 -->
+            <td class="py-3 px-2 text-center bg-slate-200/40 border-r border-slate-300/80">
+              <input type="checkbox" ${isRowFullyCompleted ? 'checked' : ''} ${isHistoricalComplete(item) ? 'data-past-complete=\"true\" disabled' : ''} onchange="toggleRowAllProcesses(${item.id}, this.checked)" class="w-4.5 h-4.5 text-blue-700 bg-white border-slate-400 rounded focus:ring-blue-600 cursor-pointer shadow-sm" title="해당 장비 전 공정 일괄 선택">
+            </td>
+
+            <td class="py-3 px-3 text-center bg-blue-50/10 border-r border-slate-100">
+              <input type="checkbox" ${checkedOf(item,'chwibu') ? 'checked' : ''} ${isHistoricalComplete(item) ? 'data-past-complete=\"true\" disabled' : ''} onchange="toggleDirectProcess(${item.id}, 'chwibu')" class="w-4.5 h-4.5 text-blue-600 bg-slate-100 border-slate-300 rounded focus:ring-blue-500 cursor-pointer">${processWorkersHTML(item,'chwibu')}
+            </td>
+            
+            <td class="py-3 px-2 text-center bg-indigo-50/10 border-r border-slate-200/40">
+              <input type="checkbox" ${checkedOf(item,'panelFront') ? 'checked' : ''} ${isHistoricalComplete(item) ? 'data-past-complete=\"true\" disabled' : ''} onchange="toggleDirectProcess(${item.id}, 'panelFront')" class="w-4 h-4 text-indigo-600 bg-slate-100 border-slate-300 rounded focus:ring-indigo-500 cursor-pointer" title="판넬 정면">${processWorkersHTML(item,'panelFront')}
+            </td>
+            <td class="py-3 px-2 text-center bg-indigo-50/10 border-r border-slate-200/40">
+              <input type="checkbox" ${checkedOf(item,'panelLeft') ? 'checked' : ''} ${isHistoricalComplete(item) ? 'data-past-complete=\"true\" disabled' : ''} onchange="toggleDirectProcess(${item.id}, 'panelLeft')" class="w-4 h-4 text-indigo-600 bg-slate-100 border-slate-300 rounded focus:ring-indigo-500 cursor-pointer" title="판넬 좌면">${processWorkersHTML(item,'panelLeft')}
+            </td>
+            <td class="py-3 px-2 text-center bg-indigo-50/10 border-r border-slate-100">
+              <input type="checkbox" ${checkedOf(item,'panelRight') ? 'checked' : ''} ${isHistoricalComplete(item) ? 'data-past-complete=\"true\" disabled' : ''} onchange="toggleDirectProcess(${item.id}, 'panelRight')" class="w-4 h-4 text-indigo-600 bg-slate-100 border-slate-300 rounded focus:ring-indigo-500 cursor-pointer" title="판넬 우면">${processWorkersHTML(item,'panelRight')}
+            </td>
+            
+            <td class="py-3 px-2 text-center bg-indigo-50/10 border-r border-slate-200/40"><input type="checkbox" ${checkedOf(item,'finalWiring') ? 'checked' : ''} ${isHistoricalComplete(item) ? 'data-past-complete=\"true\" disabled' : ''} onchange="toggleDirectProcess(${item.id}, 'finalWiring')" title="최종결선">${processWorkersHTML(item,'finalWiring')}</td>
+            <td class="py-3 px-3 text-center bg-purple-50/10 border-r border-slate-100">
+              <input type="checkbox" ${checkedOf(item,'box') ? 'checked' : ''} ${isHistoricalComplete(item) ? 'data-past-complete=\"true\" disabled' : ''} onchange="toggleDirectProcess(${item.id}, 'box')" class="w-4.5 h-4.5 text-purple-600 bg-slate-100 border-slate-300 rounded focus:ring-purple-500 cursor-pointer">${processWorkersHTML(item,'box')}
+            </td>
+            
+            <td class="py-3 px-4 text-center border-r border-slate-100">
+              <div class="flex items-center gap-2 justify-center">
+                <span class="font-bold text-[10px] w-8 text-right text-slate-600">${progress}%</span>
+                <div class="w-16 bg-slate-100 h-2 rounded-full overflow-hidden">
+                  <div class="${progressColorClass} h-full transition-all" style="width: ${progress}%"></div>
+                </div>
+              </div>
+            </td>
+            <td class="py-3 px-3 text-center">
+              <div class="flex items-center justify-center gap-1">
+                <button onclick="openDetailDrawer(${item.id})" class="text-blue-600 hover:text-blue-800 font-bold px-2 py-1 text-xs hover:underline">
+                  상세
+                </button>
+                ${memoBadgeHtml}
+              </div>
+            </td>
+          </tr>
+        `;
+        tbody.innerHTML += rowHtml;
+      });
+
+      updatePaginationInfo(sortedData.length);
+      lockLiveControls();
+    }
+
+    function updatePaginationInfo(totalCount) {
+      const start = totalCount === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1;
+      const end = Math.min(currentPage * itemsPerPage, totalCount);
+
+      document.getElementById('paginatedTotal').innerText = totalCount;
+      document.getElementById('paginatedStart').innerText = start;
+      document.getElementById('paginatedEnd').innerText = end;
+
+      const pageIndicator = document.getElementById('pageIndicator');
+      pageIndicator.innerHTML = '';
+
+      const totalPages = Math.ceil(totalCount / itemsPerPage);
+      if (totalPages === 0) return;
+
+      const maxVisiblePages = 5;
+      let startPage = Math.max(1, currentPage - 2);
+      let endPage = Math.min(totalPages, startPage + maxVisiblePages - 1);
+
+      if (endPage - startPage < maxVisiblePages - 1) {
+        startPage = Math.max(1, endPage - maxVisiblePages + 1);
+      }
+
+      for (let i = startPage; i <= endPage; i++) {
+        const btn = document.createElement('button');
+        btn.innerText = i;
+        btn.onclick = () => { currentPage = i; renderTable(); };
+        if (i === currentPage) {
+          btn.className = "px-2.5 py-1 rounded-md bg-blue-600 text-white font-bold text-xs";
+        } else {
+          btn.className = "px-2.5 py-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors text-xs";
+        }
+        pageIndicator.appendChild(btn);
+      }
+    }
+
+    function changePage(direction) {
+      const totalPages = Math.ceil(filteredData.length / itemsPerPage);
+      const newPage = currentPage + direction;
+      if (newPage >= 1 && newPage <= totalPages) {
+        currentPage = newPage;
+        renderTable();
+      }
+    }
+
+    // --- 개별 및 일괄 공정 상태 제어 토글 시스템 (현재 페이지 타겟팅 개편) ---
+    
+    // 1) 특정 행의 전 공정 일괄 제어 토글
+    function toggleRowAllProcesses(id, isChecked) {
+      if (liveMode) return;
+      const target = productionData.find(x => x.id === id);
+      if (target && !isHistoricalComplete(target)) {
+        setManualField(target,'chwibu',isChecked);
+        setManualField(target,'panelFront',isChecked);
+        setManualField(target,'panelLeft',isChecked);
+        setManualField(target,'panelRight',isChecked);
+        setManualField(target,'box',isChecked);
+          setManualField(target,'finalWiring',isChecked);
+        
+        saveToLocalStorage();
+        calculateKPIs();
+        applyFilters(true);
+        showToast(`No.${id} 장비 전 공정이 ${isChecked ? '완료' : '대기'} 일괄 전환되었습니다.`);
+      }
+    }
+
+    // 2) [수정 완료] 현재 페이지에 노출된 전체 리스트에 대해서만 종합 일괄 제어
+    function toggleAllFilteredRows(isChecked) {
+      if (liveMode) return;
+      const pageItems = getCurrentPageItems();
+      if (pageItems.length === 0) return;
+      
+      pageItems.forEach(item => {
+        const target = productionData.find(x => x.id === item.id);
+        if (target && !isHistoricalComplete(target)) {
+          setManualField(target,'chwibu',isChecked);
+          setManualField(target,'panelFront',isChecked);
+          setManualField(target,'panelLeft',isChecked);
+          setManualField(target,'panelRight',isChecked);
+          setManualField(target,'box',isChecked);
+          setManualField(target,'finalWiring',isChecked);
+        }
+      });
+
+      saveToLocalStorage();
+      updateDashboard();
+      showToast(`현재 페이지의 모든 장비(${pageItems.length}대) 공정이 일괄 ${isChecked ? '완료' : '대기'} 처리되었습니다.`);
+    }
+
+    // 3) [수정 완료] 특정 공정 열(Column) 헤더 선택 시 현재 페이지만 일괄 제어
+    function toggleAllColumnFiltered(field, isChecked) {
+      if (liveMode) return;
+      const pageItems = getCurrentPageItems();
+      if (pageItems.length === 0) return;
+
+      pageItems.forEach(item => {
+        const target = productionData.find(x => x.id === item.id);
+        if (target && !isHistoricalComplete(target)) {
+          setManualField(target,field,isChecked);
+        }
+      });
+
+      saveToLocalStorage();
+      updateDashboard();
+      
+      const fieldNames = {
+        'chwibu': '취부',
+        'panelFront': '판넬 정면',
+        'panelLeft': '판넬 좌면',
+        'panelRight': '판넬 우면',
+        'box': 'BOX'
+      };
+      showToast(`현재 페이지의 [${fieldNames[field] || field}] 공정이 일괄 ${isChecked ? '완료' : '대기'} 처리되었습니다.`);
+    }
+
+    function toggleDirectProcess(id, field) {
+      if (liveMode) return;
+      const target = productionData.find(x => x.id === id);
+      if (target && !isHistoricalComplete(target)) {
+        setManualField(target,field,!target[field]);
+        saveToLocalStorage();
+        calculateKPIs();
+        applyFilters(true);
+        showToast(`No.${id} 장비 상태가 실시간 저장되었습니다.`, false);
+      }
+    }
+
+    // 4) [수정 완료] 상단 공정 대량 완료/초기화 버튼 실행 시 현재 페이지의 아이템만 제어
+    function setAllProcessState(mode) {
+      if (liveMode) return;
+      const pageItems = getCurrentPageItems();
+      if (pageItems.length === 0) return;
+
+      pageItems.forEach(item => {
+        const target = productionData.find(x => x.id === item.id);
+        if (target && !isHistoricalComplete(target)) {
+          if (mode === 'all_complete') {
+            setManualField(target,'chwibu',true);
+            setManualField(target,'panelFront',true);
+            setManualField(target,'panelLeft',true);
+            setManualField(target,'panelRight',true);
+            setManualField(target,'box',true);
+          setManualField(target,'finalWiring',true);
+          } else {
+            setManualField(target,'chwibu',false);
+            setManualField(target,'panelFront',false);
+            setManualField(target,'panelLeft',false);
+            setManualField(target,'panelRight',false);
+            setManualField(target,'box',false);
+          setManualField(target,'finalWiring',false);
+          }
+        }
+      });
+      saveToLocalStorage();
+      updateDashboard();
+      showToast(`현재 화면 내 장비들의 모든 분할 공정이 갱신 및 저장되었습니다.`, false);
+    }
+
+    // --- 우측 상세 검증 슬라이드 아웃 드로어 컨트롤 및 실시간 텍스트 자동 저장 ---
+    function openDetailDrawer(id) {
+      const item = productionData.find(x => x.id === id);
+      if (!item) return;
+
+      selectedItemIdForDrawer = id;
+
+      document.getElementById('drawerDivision').innerText = `${esc(item.division || 'ACM')} 사업부`;
+      document.getElementById('drawerEquipment').innerText = item.equipment || '미지정 기종';
+      document.getElementById('drawerSn').innerText = item.sn || 'S/N 없음';
+      
+      document.getElementById('drawerPlnd').innerText = item.plnd || '대기 상태';
+      document.getElementById('drawerProd').innerText = item.prod || '대기 상태';
+      document.getElementById('drawerMaterial').innerText = item.material || '코드 미등록';
+      document.getElementById('drawerOption').innerText = item.option || '옵션 누락';
+      document.getElementById('drawerDrawing').innerText = item.drawing || '도면 정보 없음';
+      document.getElementById('drawerDelivery').innerText = (item.deliveryDate || '미정') + (isHistoricalComplete(item)?' · 과거 일정 일괄완료':hasManualOverride(item)?' · 수동 보정':'');
+      document.getElementById('drawerNotes').value = item.notes || '';
+
+      syncDrawerProcessButtons(item);
+      document.getElementById('drawerCurrentWorkers').innerHTML=allWorkersHTML(item);
+      document.getElementById('detailDrawer').classList.remove('hidden');
+    }
+
+    function closeDrawer() {
+      document.getElementById('detailDrawer').classList.add('hidden');
+      selectedItemIdForDrawer = null;
+    }
+
+    function autoSaveDrawerNotes() {
+      if (liveMode) return;
+      if (!selectedItemIdForDrawer) return;
+      const item = productionData.find(x => x.id === selectedItemIdForDrawer);
+      if (item) {
+        item.notes = document.getElementById('drawerNotes').value;
+        saveToLocalStorage();
+        renderTable();
+        calculateKPIs();
+        
+        showToast(`메모 자동 저장 중... (No.${selectedItemIdForDrawer})`, false, false, true);
+      }
+    }
+
+    function syncDrawerProcessButtons(item) {
+      updateSingleProcessButton('chwibu', checkedOf(item,'chwibu'));
+      updateSingleProcessButton('panelFront', checkedOf(item,'panelFront'));
+      updateSingleProcessButton('panelLeft', checkedOf(item,'panelLeft'));
+      updateSingleProcessButton('panelRight', checkedOf(item,'panelRight'));
+      updateSingleProcessButton('box', checkedOf(item,'box'));
+      updateSingleProcessButton('finalWiring', checkedOf(item,'finalWiring'));
+      document.querySelectorAll('#detailDrawer button[onclick^="toggleDrawerProcess"]').forEach(x=>x.disabled=liveMode||isHistoricalComplete(item));
+      document.getElementById('drawerNotes').readOnly=liveMode;
+      document.getElementById('clearManualOverrides').classList.toggle('hidden',liveMode||!liveReady||!hasManualOverride(item)||!manualSN(item)||![...liveRows,...historicalRows].some(r=>manualSN(r)===manualSN(item))||isHistoricalComplete(item));
+    }
+
+    function updateSingleProcessButton(field, isCompleted) {
+      const btn = document.getElementById(`drawerBadge${field.charAt(0).toUpperCase() + field.slice(1)}Btn`);
+      const badge = document.getElementById(`drawerBadge${field.charAt(0).toUpperCase() + field.slice(1)}`);
+      
+      if (isCompleted) {
+        btn.className = "p-2 border border-emerald-200 bg-emerald-50 text-emerald-800 rounded-xl flex flex-col items-center justify-center gap-1 font-semibold transition-all w-full";
+        badge.className = "text-[8px] px-1 py-0.5 rounded-full bg-emerald-500 text-white font-bold";
+        badge.innerText = "완료";
+      } else {
+        btn.className = "p-2 border border-slate-200 hover:bg-slate-50 text-slate-600 bg-white rounded-xl flex flex-col items-center justify-center gap-1 font-semibold transition-all w-full";
+        badge.className = "text-[8px] px-1 py-0.5 rounded-full bg-slate-100 text-slate-500";
+        badge.innerText = "대기";
+      }
+    }
+
+    function clearSelectedManualOverrides(){
+      if(liveMode||!liveReady)return;
+      const item=productionData.find(r=>r.id===selectedItemIdForDrawer);
+      if(!item||!manualSN(item)||isHistoricalComplete(item))return;
+      const auto=[...liveRows,...historicalRows].find(r=>manualSN(r)===manualSN(item));
+      if(!auto)return;
+      item._manualOverrides={};item._v5Baseline={};
+      for(const k of fields){item[k]=auto[k]===true;item._v5Baseline[k]=item[k];}
+      saveToLocalStorage();updateDashboard();openDetailDrawer(item.id);
+      showToast('이 장비의 수동 공정 보정을 해제했습니다.');
+    }
+
+    function toggleDrawerProcess(field) {
+      if (liveMode) return;
+      if (!selectedItemIdForDrawer) return;
+      const item = productionData.find(x => x.id === selectedItemIdForDrawer);
+      if (item && !isHistoricalComplete(item)) {
+        setManualField(item,field,!item[field]);
+        syncDrawerProcessButtons(item);
+        saveToLocalStorage();
+        calculateKPIs();
+        applyFilters(true);
+      }
+    }
+
+    function printJobCard() {
+      if (!selectedItemIdForDrawer) return;
+      const item = productionData.find(x => x.id === selectedItemIdForDrawer);
+      if (!item) return;
+
+      const printWindow = window.open('', '_blank', 'width=800,height=600');
+      
+      let progress = progressOf(item);
+
+      const htmlContent = [
+        '<!DOCTYPE html>',
+        '<html>',
+        '<head>',
+        '  <title>PRO-TRACKER 작업 지시 카드</title>',
+        '  <style>',
+        "    body { font-family: 'Malgun Gothic', sans-serif; padding: 40px; color: #1e293b; }",
+        '    .card { border: 2px solid #0f172a; border-radius: 12px; padding: 30px; }',
+        '    .header { border-bottom: 2px solid #cbd5e1; padding-bottom: 15px; margin-bottom: 20px; }',
+        '    .meta-grid { display: grid; grid-template-cols: 1fr 1fr; gap: 15px; margin-bottom: 30px; }',
+        '    .meta-item { background: #f8fafc; padding: 12px; border-radius: 6px; }',
+        '    .meta-title { font-size: 11px; color: #64748b; font-weight: bold; }',
+        '    .meta-value { font-size: 14px; font-weight: bold; margin-top: 4px; }',
+        '    .barcode { background: #1e293b; height: 50px; display: flex; align-items: center; justify-content: center; color: white; letter-spacing: 12px; font-family: monospace; font-size: 18px; margin-top: 40px; }',
+        '  </style>',
+        '</head>',
+        '<body>',
+        '  <div class="card">',
+        '    <div class="header">',
+        '      <h1 style="margin: 0; font-size: 20px; color: #0f172a;">생산 조립 및 3면 분할 작업 지시서</h1>',
+        '      <p style="margin: 5px 0 0 0; font-size: 12px; color: #64748b;">No.' + item.id + ' | ' + esc(item.division) + ' 사업부 | 진행률: ' + progress + '%' + (' | '+esc(completionSource(item))) + '</p>',
+        '    </div>',
+        '    <div class="meta-grid">',
+        '      <div class="meta-item"><div class="meta-title">장비 명칭</div><div class="meta-value">' + esc(item.equipment || '-') + '</div></div>',
+        '      <div class="meta-item"><div class="meta-title">CSK S/N</div><div class="meta-value">' + esc(item.sn || '-') + '</div></div>',
+        '      <div class="meta-item"><div class="meta-title">설계 도면번호 (Revision)</div><div class="meta-value">' + esc(item.drawing || '-') + '</div></div>',
+        '      <div class="meta-item"><div class="meta-title">최종 납품일</div><div class="meta-value" style="color: #ef4444;">' + esc(item.deliveryDate || '-') + '</div></div>',
+        '      <div class="meta-item"><div class="meta-title">Material 자재코드</div><div class="meta-value">' + esc(item.material || '-') + '</div></div>',
+        '      <div class="meta-item"><div class="meta-title">PLND 번호</div><div class="meta-value">' + esc(item.plnd || '대기') + '</div></div>',
+        '      <div class="meta-item" style="grid-column: span 2;"><div class="meta-title">세부 판넬 3면 조립 현황</div>',
+        '        <div class="meta-value" style="font-size: 12px; display: flex; gap: 15px; margin-top: 6px;">',
+        "          <span>[정면]: " + (checkedOf(item,'panelFront') ? '★ 완료' : '대기') + "</span>",
+        "          <span>[좌면]: " + (checkedOf(item,'panelLeft') ? '★ 완료' : '대기') + "</span>",
+        "          <span>[우면]: " + (checkedOf(item,'panelRight') ? '★ 완료' : '대기') + "</span>",
+        "          <span>[최종결선]: " + (checkedOf(item,'finalWiring') ? '★ 완료' : '대기') + "</span>",
+        "          <span>[BOX]: " + (checkedOf(item,'box') ? '★ 완료' : '대기') + "</span>",
+        '        </div>',
+        '      </div>',
+        '    </div>',
+        '    <div class="meta-item" style="margin-top: 15px; min-height: 100px;">',
+        '      <div class="meta-title">작업 메모 및 특이사항</div>',
+        '      <div class="meta-value" style="font-weight: normal; font-size: 12px; margin-top: 8px;">' + esc(item.notes || '기록된 특이사항이 없습니다.') + '</div>',
+        '    </div>',
+        '    <div class="barcode">*' + esc(item.sn || '00000') + '*</div>',
+        '  </div>',
+        '  <script>window.onload = function() { window.print(); }</'+'script>',
+        '</body>',
+        '</html>'
+      ].join('\n');
+
+      printWindow.document.write(htmlContent);
+      printWindow.document.close();
+    }
+
+    // 가공 완료된 생산 일정 리스트 CSV로 재저장
+    function exportUpdatedToCSV() {
+      const headers = ['No', '사업부', '장비명', 'CSK S/N', 'PLND', 'PROD', 'Material', '변환 호기옵션', '도면번호', '납품일', '취부', '판넬(정면)', '판넬(좌면)', '판넬(우면)', '최종결선', 'BOX', '특이사항 및 메모', '완료 표시 기준'];
+      const rows = [headers];
+
+      productionData.forEach(item => {
+        rows.push([
+          item.id,
+          item.division,
+          item.equipment,
+          item.sn,
+          item.plnd,
+          item.prod,
+          item.material,
+          item.option,
+          item.drawing,
+          item.deliveryDate,
+          checkedOf(item,'chwibu') ? '완료' : '',
+          checkedOf(item,'panelFront') ? '완료' : '',
+          checkedOf(item,'panelLeft') ? '완료' : '',
+          checkedOf(item,'panelRight') ? '완료' : '',
+          checkedOf(item,'finalWiring') ? '완료' : '',
+          checkedOf(item,'box') ? '완료' : '',
+          item.notes || '',
+          completionSource(item)
+        ]);
+      });
+
+      const csvContent = "\uFEFF" + Papa.unparse(rows, {escapeFormulae:true});
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.setAttribute("href", url);
+      link.setAttribute("download", "생산계획_3면업데이트_페이지일괄제어.csv");
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+
+      showToast("수정된 생산계획 CSV 파일이 정상 저장 및 다운로드되었습니다.");
+    }
+
+    // 브라우저 커스텀 안내 팝업
+    let toastTimeout = null;
+    function showToast(msg, isError = false, isReset = false, isSilentSave = false) {
+      const toast = document.getElementById('toastMessage');
+      const text = document.getElementById('toastText');
+      const indicator = document.getElementById('toastIndicator');
+      
+      text.innerText = msg;
+      
+      if (isSilentSave) {
+        toast.className = "fixed bottom-6 right-6 bg-slate-800 text-white px-4 py-2.5 rounded-xl shadow-lg border border-slate-700 z-50 flex items-center gap-2 transform translate-y-0 opacity-100 transition-all duration-200";
+        indicator.className = "w-2 h-2 rounded-full bg-amber-500 animate-ping";
+      } else if (isError) {
+        toast.className = "fixed bottom-6 right-6 bg-red-600 text-white px-5 py-3.5 rounded-xl shadow-xl z-50 flex items-center gap-3 transform translate-y-0 opacity-100 transition-all duration-300";
+        indicator.className = "w-2 h-2 rounded-full bg-white";
+      } else if (isReset) {
+        toast.className = "fixed bottom-6 right-6 bg-amber-600 text-white px-5 py-3.5 rounded-xl shadow-xl z-50 flex items-center gap-3 transform translate-y-0 opacity-100 transition-all duration-300";
+        indicator.className = "w-2 h-2 rounded-full bg-white animate-pulse";
+      } else {
+        toast.className = "fixed bottom-6 right-6 bg-slate-900 text-white px-5 py-3.5 rounded-xl shadow-xl border border-slate-800 z-50 flex items-center gap-3 transform translate-y-0 opacity-100 transition-all duration-300";
+        indicator.className = "w-2 h-2 rounded-full bg-blue-500 animate-ping";
+      }
+
+      if (toastTimeout) {
+        clearTimeout(toastTimeout);
+      }
+
+      toastTimeout = setTimeout(() => {
+        toast.className = "fixed bottom-6 right-6 bg-slate-900 text-white px-5 py-3.5 rounded-xl shadow-xl border border-slate-800 z-50 flex items-center gap-3 transform translate-y-20 opacity-0 transition-all duration-300 pointer-events-none";
+      }, isSilentSave ? 1200 : 3500);
+    }
+
+    // 전체 브라우저 드래그앤드롭 이벤트 리스너 통합 연동
+    window.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      const dropZone = document.getElementById('dropZone');
+      if (dropZone && !liveMode) dropZone.classList.remove('hidden');
+    });
+
+    window.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      if (e.relatedTarget === null) {
+        const dropZone = document.getElementById('dropZone');
+        if (dropZone) dropZone.classList.add('hidden');
+      }
+    });
+
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const dropZone = document.getElementById('dropZone');
+      if (dropZone) dropZone.classList.add('hidden');
+      
+      const files = e.dataTransfer.files;
+      if (files.length > 0) {
+        handleIncomingFile(files[0]);
+      }
+    });
+
+    function lockLiveControls() {
+      document.querySelectorAll('#productionTableBody input[type=checkbox], input[id^="headerMaster"], button[onclick^="setAllProcessState"], #csvFileInput, button[onclick="triggerResetConfirm()"]').forEach(el=>el.disabled=liveMode||el.dataset.pastComplete==='true');
+      const label=document.getElementById('csvFileInput').closest('label'); if(label) label.classList.toggle('hidden',liveMode);
+      document.querySelector('button[onclick="triggerResetConfirm()"]').classList.toggle('hidden',liveMode);
+      document.getElementById('historyControl').classList.toggle('hidden',!liveMode);
+      document.getElementById('reconnectV5').classList.toggle('hidden',!liveMode);
+      const ex=document.querySelector('button[onclick="exportUpdatedToCSV()"]'); if(ex) ex.disabled=liveMode&&!liveReady;
+    }
+    function refreshLiveView() {
+      if (!liveMode) return;
+      const prev=selectedItemIdForDrawer===null?null:productionData.find(x=>x.id===selectedItemIdForDrawer)?.key;
+      const fresh=document.getElementById('includeHistory').checked ? [...liveRows,...historicalRows] : [...liveRows];
+      productionData = mergeManualRows(fresh,readManual(),false);
+      document.getElementById('liveStatus').textContent=liveStatus;
+      document.getElementById('liveStatus').className='font-semibold '+(liveReady?'text-emerald-700':'text-amber-700');
+      document.getElementById('fileStatusBadge').textContent=liveReady?'V5 실시간 + 수동 보정':'V5 연결 확인 필요';
+      document.getElementById('liveStats').textContent=liveReady?`현재 계획 ${liveRows.length}대 / 계획 외 작업이력 ${historicalRows.length}대 · ${document.getElementById('includeHistory').checked?'계획+이력 기준 집계':'현재 계획 기준 집계'} · 수동 보정 ${productionData.filter(hasManualOverride).length}대 (이 PC)`:'연결 전에는 실제 데이터로 표시하지 않습니다.';
+      updateDashboard(); lockLiveControls();
+      if(!liveReady){for(const id of ['kpiTotalCount','kpiAcmRatio','kpiProgressPercent','kpiUrgentCount','kpiDrawingCount','kpiMaxDrawing'])document.getElementById(id).textContent='—';}
+      if(prev){const row=productionData.find(x=>x.key===prev); if(row) openDetailDrawer(row.id);else closeDrawer();}
+    }
+    function switchMode(mode){
+      if((mode==='live')===liveMode)return;
+      const fresh=liveReady?(document.getElementById('includeHistory').checked?[...liveRows,...historicalRows]:liveRows):null;
+      if(!liveMode)saveToLocalStorage();
+      liveMode=mode==='live'; closeDrawer(); currentPage=1;
+      if(liveMode){refreshLiveView();return;}
+      const saved=readManual();
+      productionData=fresh?mergeManualRows(fresh,saved):saved.map((r,i)=>({...r,id:i+1,active:false,_manualOverrides:manualOverrides(r)}));
+      document.getElementById('liveStatus').textContent='수동 모드 · 자동 화면에도 반영';
+      document.getElementById('liveStatus').className='font-semibold text-amber-700';
+      document.getElementById('fileStatusBadge').textContent='수동 데이터';
+      document.getElementById('liveStats').textContent=fresh?`V5 ${fresh.length}대 상태 복사 · 수동 수정/기존 장비 포함 ${productionData.length}대 · 이 PC 자동 화면에도 반영 (V5 원본 유지)`:'V5 연결 미확인 · 기존 수동 저장 데이터만 표시 (V5 원본 유지)';
+      saveToLocalStorage();updateDashboard();lockLiveControls();
+    }
+    function setLiveState(state,rows=[],history=[],ready=false){
+      liveStatus=state;liveRows=rows;historicalRows=history;liveReady=ready;
+      activeJobsBySN=new Map();
+      if(ready)for(const r of [...rows,...history]){const k=manualSN(r);if(k&&Array.isArray(r.currentJobs)&&r.currentJobs.length)activeJobsBySN.set(k,r.currentJobs);}
+      if(liveMode){refreshLiveView();return;}
+      // 수동 체크/메모는 변경하지 않고 현재 작업자 정보만 갱신한다.
+      applyFilters(true);
+      if(selectedItemIdForDrawer!==null){const r=productionData.find(x=>x.id===selectedItemIdForDrawer);if(r)document.getElementById('drawerCurrentWorkers').innerHTML=allWorkersHTML(r);}
+    }
+    window.addEventListener('storage',e=>{if(e.key===manualStorageKey&&liveMode)refreshLiveView();});
+    window.addEventListener('DOMContentLoaded',()=>{document.getElementById('todayLabel').textContent=TODAY_STANDARD;refreshLiveView();setTimeout(()=>{if(!liveReady && liveStatus==='V5 연결 대기 중')setLiveState('V5 연결 대기 장기화 · 인터넷/실행 주소 확인');},15000);setInterval(()=>{const d=kstDay();if(d!==TODAY_STANDARD){TODAY_STANDARD=d;document.getElementById('todayLabel').textContent=d;updateDashboard();}},30000);});
+  </script>
+
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+import { getAuth, signInAnonymously } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+import { getFirestore, doc, onSnapshot } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+const MY_CUSTOM_FIREBASE_CONFIG = {
+            apiKey: "AIzaSyAaxrRBDPlOEIlt6FC0zUdOS8FN70qbPQ4",
+            authDomain: "mfg2-timer.firebaseapp.com",
+            projectId: "mfg2-timer",
+            storageBucket: "mfg2-timer.firebasestorage.app",
+            messagingSenderId: "164581870353",
+            appId: "1:164581870353:web:e0d32912e5ec7df4409ab0"
+        };
+const room=(new URLSearchParams(location.search).get('room')||'제조2팀').trim().toUpperCase().replace(/[^A-Z0-9_-가-힣]/g,'')||'제조2팀';
+const str=x=>String(x??'').trim();
+const snKey=x=>str(x).toUpperCase().replace(/\s+/g,'');
+const validSN=x=>!!x && !['-','수동입력','N/A','미지정'].includes(x) && !x.startsWith('하네스_');
+function cleanDate(x){const m=str(x).match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:$|[ T])/); if(!m)return '';const y=+m[1],mo=+m[2],d=+m[3];const dt=new Date(Date.UTC(y,mo-1,d));return dt.getUTCFullYear()===y&&dt.getUTCMonth()===mo-1&&dt.getUTCDate()===d?`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`:'';}
+function buildRows(data){
+  if(!Array.isArray(data.planEquipments)||!Array.isArray(data.completedLogs)||!Array.isArray(data.runningTasks))throw new Error('V5 데이터 구조 확인 필요');
+  const plan=new Map(),history=new Map(),sets=new Map(),active=new Set(),jobs=new Map();let nextId=1, skipped=0;
+  const processFields={'취부':['chwibu'],'결선(정면)':['panelFront'],'결선(좌면)':['panelLeft'],'결선(우면)':['panelRight'],'최종결선':['finalWiring'],'전체결선':['panelFront','panelLeft','panelRight','finalWiring'],'BOX준비작업':['box'],'BOX결선':['box']};
+  function addJob(l,eq,isRework=false){
+    if(!eq)return;
+    const k=snKey(eq.cskSn);if(!validSN(k))return;
+    active.add(k);if(!plan.has(k)&&!history.has(k))history.set(k,make(eq,k,true));
+    const raw=str(isRework?l.sourceProcess:l.process)||'공정 미기재';
+    const process=isRework?'QC 재작업 · '+raw:raw+(str(l.processDetail)?' · '+str(l.processDetail):'');
+    const workers=[...new Set((Array.isArray(l.workerList)&&l.workerList.length?l.workerList:str(l.worker).split(',')).map(str).filter(Boolean))];
+    const state=l.isHeld?'held':l.paused?'paused':'running';
+    const job={process,workers,state,fields:isRework?[]:(processFields[raw.replace(/\s+/g,'')]||[])};
+    if(!jobs.has(k))jobs.set(k,[]);
+    const list=jobs.get(k),same=list.find(j=>j.process===job.process&&j.state===job.state);
+    if(same)same.workers=[...new Set([...same.workers,...workers])];else list.push(job);
+  }
+  const make=(eq,key,isHistory=false)=>({id:nextId++,key,history:isHistory,division:str(eq.division)||'ACM',equipment:str(eq.equipment)||'미지정',sn:str(eq.cskSn)||'-',deliveryDate:cleanDate(eq.deliveryDate),plnd:str(eq.plnd),prod:str(eq.prod),material:str(eq.material),option:str(eq.option),drawing:str(eq.drawing),notes:'',active:false});
+  for(const eq of data.planEquipments){if(!eq||typeof eq!=='object')continue;const k=snKey(eq.cskSn);if(validSN(k)){if(plan.has(k)){skipped++;continue;}plan.set(k,make(eq,k));}else{const key='NO_SN_'+nextId;plan.set(key,make(eq,key));}}
+  const logEquip=l=>Array.isArray(l.equipments)&&l.equipments.length?l.equipments:[l];
+  for(const l of data.completedLogs){if(!l||l.isDeleted)continue;const process=str(l.process).replace(/\s+/g,'');if(!['취부','결선(정면)','결선(좌면)','결선(우면)','최종결선','전체결선','BOX준비작업','BOX결선'].includes(process))continue;
+    for(const eq of logEquip(l)){if(!eq)continue;const k=snKey(eq.cskSn);if(!validSN(k))continue;if(!plan.has(k)&&!history.has(k))history.set(k,make(eq,k,true));if(!sets.has(k))sets.set(k,new Set());sets.get(k).add(process);}}
+  for(const l of data.runningTasks){if(!l||l.isDeleted)continue;for(const eq of logEquip(l))addJob(l,eq);}
+  for(const l of Array.isArray(data.reworkTasks)?data.reworkTasks:[]){if(!l||l.isDeleted)continue;addJob(l,l.equipment,true);}
+  for(const r of [...plan.values(),...history.values()]){const t=sets.get(r.key)||new Set(),all=t.has('전체결선');r.chwibu=t.has('취부');r.panelFront=all||t.has('결선(정면)');r.panelLeft=all||t.has('결선(좌면)');r.panelRight=all||t.has('결선(우면)');r.finalWiring=all||t.has('최종결선');r.box=t.has('BOX준비작업')&&t.has('BOX결선');r.active=active.has(r.key);r.currentJobs=jobs.get(r.key)||[];}
+  return {rows:[...plan.values()],history:[...history.values()],skipped};
+}
+try{
+  const app=initializeApp(MY_CUSTOM_FIREBASE_CONFIG), auth=getAuth(app), db=getFirestore(app);
+  await signInAnonymously(auth);
+  onSnapshot(doc(db,'artifacts','smart-process-time-tracker','public','data','rooms',room),{includeMetadataChanges:true},snap=>{
+    if(snap.metadata.fromCache||snap.metadata.hasPendingWrites){setLiveState('서버 확인 대기 중 · '+room);return;}
+    if(!snap.exists()){setLiveState('V5 룸 문서 없음 · '+room);return;}
+    try{const result=buildRows(snap.data());setLiveState('V5 연결 완료 · '+room+' · '+new Date().toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false})+(result.skipped?' · 중복 S/N '+result.skipped+'건 제외':''),result.rows,result.history,true);}catch(e){setLiveState('V5 데이터 오류: '+e.message);}
+  },e=>setLiveState('V5 연결 오류: '+(e.code||e.message)));
+}catch(e){setLiveState('V5 인증/연결 오류: '+(e.code||e.message));}
+</script>
+</body>
+</html>
